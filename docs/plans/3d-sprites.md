@@ -324,8 +324,7 @@ How it fits:
 - **The beam** is no sprite: the engine draws it as a window (one span a line, brightened), so
   it is straight at any angle and costs no sprite memory; it finds where it ends itself (the
   ground, a solid block), strikes, and sprays snow there.
-- **One class**: `Frost` does each thing by its record (`things.ms`, `things.bmdata`): the
-  pack's 48 classes. The snowman reckons when his newest block is out (the ripple goes where she
+- **One class**: `Frost` does each thing by its record (`things.ms`, `things.bmdata`). The snowman reckons when his newest block is out (the ripple goes where she
   stands, the same reckoning as his), to breathe only then.
 - **Four places**: the park's own objects (Hina, the snowman, two doors) take four of the eight,
   so the things live short: at most two blocks (each stands 300 frames), the beam, two icicles

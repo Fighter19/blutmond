@@ -20,26 +20,57 @@
 
 #define BM_ACTORS_MAX 8
 #define BM_ACTORS_STORE 32
-#define BM_ACTORS_MODULES 48   // script modules in a pack (one per class); the cooker reports more
-#define BM_ACTORS_CLASSES 56   // classes in all of them
+#define BM_ACTORS_VERIFIED 256  // modules (the first so many of a pack) whose verified code is remembered (not verified again when opened again)
+#define BM_ACTORS_OPEN 16       // script modules open at once: a cache (those in use stay open: objects, attachments, screens); a pack has any number
 #define BM_ACTORS_OWNER 0xFF   // `current` while an attachment of the player runs
 #define BM_ACTORS_ROOM 0xFE    // `current` while an attachment of the room runs
 #define BM_ACTORS_SCREEN 0xFD  // `current` while a screen runs (currentSlot: its place on the stack)
 
 struct BmGame;
 
+#define BM_ACTORS_ATTACH_SLOTS 16   // attachments.h's BM_ATTACH_SLOTS (that header includes this one)
+#define BM_ACTORS_SCREEN_SLOTS 4    // screens.h's BM_SCREENS_MAX
+
+// Where a class's module is open (actors.c): valid while `gen` is the cache's and `cls` the class.
+typedef struct BmActorsOpenRef
+{
+  uint16_t cls;
+  uint8_t slot;                // in the cache (BmActors.modules)
+  uint8_t in;                  // the class's index in it
+  uint8_t gen;
+} BmActorsOpenRef;
+
 typedef struct BmActors
 {
-  // Derived: rebuilt when a room is entered. The pack's script modules (one per class, or
-  // one for all in older packs), and a table of every class in them.
+  // Derived: rebuilt when a room is entered. A class is known by its index: its place in the
+  // pack's directory of classes (CLSD, pack-format.md; a pack without one has none). The modules in
+  // use are open in a cache (actors.c: openClass): opened when a class of theirs is first
+  // asked for, given up for another when nothing that runs is of their classes, least
+  // recently asked for first.
   bool hasModule;                      // there is at least one class
-  uint8_t moduleCount;
-  BmVmModule modules[BM_ACTORS_MODULES];
-  const uint8_t *pVerified[BM_ACTORS_MODULES];   // the module data that passed verification
-  uint32_t verifiedHash[BM_ACTORS_MODULES];
-  uint8_t classCount;
-  uint8_t classModule[BM_ACTORS_CLASSES];        // which module a class is in
-  uint8_t classInModule[BM_ACTORS_CLASSES];      // its index there
+  uint16_t classCount;                 // in the whole pack
+  const BmPack *pPack;                 // the pack they are from
+  const uint8_t *pDirectory;           // its classes' directory (CLSD, past its count); NULL: none
+  int16_t modbFirst;                   // its first MODB chunk; -1: none
+  BmVmModule modules[BM_ACTORS_OPEN];
+  int16_t openChunk[BM_ACTORS_OPEN];   // the pack's chunk that module is; -1: none
+  uint16_t openFirst[BM_ACTORS_OPEN];  // the index of its first class
+  uint32_t openHash[BM_ACTORS_OPEN];   // the chunk's hash (a reload sees what changed)
+  uint16_t openUsed[BM_ACTORS_OPEN];   // when it was last asked for (openTick)
+  uint16_t openTick;
+  uint8_t openGen;                     // changes when what is open changes (an OpenRef from before is looked up again)
+  // Where the module of each object's, attachment's and screen's class is open (asked for
+  // every step and event: the code runs from the cartridge, where a lookup costs).
+  BmActorsOpenRef actorRef[BM_ACTORS_MAX];
+  BmActorsOpenRef attachRef[BM_ACTORS_ATTACH_SLOTS];
+  BmActorsOpenRef screenRef[BM_ACTORS_SCREEN_SLOTS];
+  // The modules verified (a bit each, by their place among the pack's MODB chunks), and which
+  // of them the spare time of frames verifies next, ahead of their use (bmActorsVerifySome).
+  uint8_t verifiedBits[BM_ACTORS_VERIFIED / 8];   // by the module's place among the pack's
+  uint16_t moduleCount;                // the pack's MODB chunks
+  uint16_t verifyModule;               // the next of them to verify ahead (moduleCount: all done)
+  int16_t probeModule;                 // the one in `probe`, being verified; -1: none
+  BmVmModule probe;                    // (its own place: the cache keeps what is in use)
   // A reload of single modules (bmActorsPrepareReload): what each object was before, by
   // hashes of names, since string ids change from pack to pack.
   bool keep;

@@ -1,5 +1,4 @@
-// The things of the snowman's fight (frost.ms): one class, Frost, does them all (the runtime
-// loads 48 classes), each kind a record of Thing (things.bmdata): what it does, where it starts
+// The things of the snowman's fight (frost.ms): one class, Frost, does them all, each kind a record of Thing (things.bmdata): what it does, where it starts
 // from its maker (the snowman: spawn_with makes it at his place), how it moves, what it shows.
 
 enum ThingDoes { Roll, Ripple, Beam, Icicle, Shade }

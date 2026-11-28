@@ -1,7 +1,7 @@
 class Frost extends Actor;
 
 // The things of the snowman's fight (snowman.ms), by their kind (Thing, things.bmdata; one class
-// for all: the runtime loads 48):
+// for all):
 //
 // - Roll: a snowball rolling at Mitsuki along the ground (jump over it), until it leaves the
 //   room or has struck;

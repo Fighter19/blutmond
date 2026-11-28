@@ -179,8 +179,13 @@ source → parser → AST → type check → IR ─┬─► bytecode module ('M
   a fifth of a second on the GBA.) The cooker writes **one module per
   class** (one `MODB` chunk each): a class's functions and constants are numbered from 0 in its
   module, so a module changes only when its script does, and a changed script travels over
-  the link as one small chunk. The runtime opens every `MODB` chunk of the pack and makes a
-  table of the classes in them; a module with several classes (older packs) works too.
+  the link as one small chunk. A pack has any number of classes: the cooker writes their
+  directory (`CLSD`, [pack-format.md](pack-format.md)), and the runtime finds a class there by
+  its name and keeps open only the modules in use (16 at once: those of the objects, the
+  attachments and the open screens stay open; another one asked for takes the place of the
+  one least recently asked for). It remembers which of the pack's modules were verified (the
+  first 256): one opened again is not verified again. In the spare time of frames it opens
+  the others in turn, in a place of their own, to verify them ahead of their use.
 - **Native**: the generated C uses no global variables (only a context pointer) and calls the
   runtime only through that context. It is compiled with `arm-none-eabi-gcc` and linked at
   address 0 with `--emit-relocs`; the packer keeps the list of absolute addresses and the

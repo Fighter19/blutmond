@@ -2518,12 +2518,30 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
         add(writer, BM_CHUNK_MODB, BM_CATEGORY_SCRIPTS, 0, b);
         bytes += cm.data.size();
       }
+      // The classes' directory (pack-format.md): for each class (in the modules' order) the
+      // FNV-1a hash of its name, its kind, its index in its module and which MODB it is in
+      // (counting the pack's MODB chunks): the runtime finds a class by name, and opens the
+      // module of one, without looking through the modules (src/world/actors.c).
+      Bytes directory;
+      directory.u16(uint32_t(module.classModules.size()));
+      directory.u16(0);
+      for (size_t i = 0; i < module.classModules.size(); i++)
+      {
+        const script::ClassModule &cm = module.classModules[i];
+        uint32_t h = 2166136261u;
+        for (unsigned char ch : cm.name) h = (h ^ ch) * 16777619u;
+        uint8_t kind = BM_SCRIPT_KIND_ACTOR;
+        for (const script::ClassInfo &c : module.classes)
+          if (c.name == cm.name) kind = uint8_t(c.kind);
+        directory.u32(h);
+        directory.u8(kind);
+        directory.u8(0);
+        directory.u16(uint32_t(i));
+      }
+      add(writer, BM_CHUNK_CLSD, BM_CATEGORY_SCRIPTS, 0, directory);
       for (const script::ClassInfo &c : module.classes) words += size_t(c.codeWords);
       for (const script::ClassInfo &c : module.classes)
         if (!c.sprite.empty()) classSprites[c.name] = c.sprite;
-      // The runtime holds 48 modules (src/world/actors.h, BM_ACTORS_MODULES): more are not loaded.
-      if (module.classModules.size() > 48)
-        report.error("script", "modules", std::to_string(module.classModules.size()) + " classes: the runtime loads 48");
       report.info("script", "modules", std::to_string(module.classes.size()) + " classes, " + std::to_string(words * 2) + " bytes of code, " +
                                          std::to_string(bytes) + " bytes in the pack");
       for (const script::StructInfo &s : module.structs)

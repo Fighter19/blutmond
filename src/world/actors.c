@@ -4,6 +4,7 @@
  */
 #include "actors.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "attachments.h"
@@ -28,17 +29,224 @@ uint32_t bm_script_cycles;
 
 // --- Helpers --------------------------------------------------------------------------------
 
-// The module an actor's class is in; its instance names the class by its index there.
-static const BmVmModule *moduleOf(const BmActors *a, uint8_t i)
+// --- Script modules: the pack's classes, the modules open -----------------------------------
+
+// The classes' directory (CLSD, pack-format.md): u16 count, u16 0, then for each class u32
+// FNV-1a of its name, u8 kind, u8 its index in its module, u16 which MODB chunk (counting
+// them). A class's index is its place there; NULL: none (a pack without scripts).
+static const uint8_t *findDirectory(const BmPack *pPack, uint16_t *pCount)
 {
-  return &a->modules[a->classModule[a->classIndex[i]]];
+  int32_t chunk = pPack != NULL ? bmPackFindChunk(pPack, BM_CHUNK_CLSD, 0) : -1;
+  uint32_t size = 0;
+  const uint8_t *p = chunk >= 0 ? bmPackChunkData(pPack, (uint32_t)chunk, &size) : NULL;
+  if (p == NULL || size < 4 || size < 4u + bmRead16(p) * 8u) return NULL;
+  *pCount = bmRead16(p);
+  return p + 4;
+}
+
+// The directory as found when the room was entered (loadModules: looking for a chunk reads
+// through the pack's table of chunks, in the cartridge, where that is slow).
+static const uint8_t *directory(const BmActors *a, uint16_t *pCount)
+{
+  *pCount = a->classCount;
+  return a->pDirectory;
+}
+
+// The `n`-th MODB chunk of the pack, opened into `m` (its hash in `pHash`); its chunk index,
+// -1 if it has none such or it does not open.
+static int32_t openNth(const BmActors *a, uint16_t n, BmVmModule *m, uint32_t *pHash)
+{
+  const BmPack *pPack = a->pPack;
+  int32_t chunk = a->modbFirst;   // (the pack's MODB chunks follow each other: n looked at)
+  for (uint16_t k = 0; k < n && chunk >= 0; k++) chunk = bmPackFindChunk(pPack, BM_CHUNK_MODB, (uint32_t)chunk + 1);
+  BmChunkEntry entry;
+  const uint8_t *p = chunk >= 0 ? bmPackChunkData(pPack, (uint32_t)chunk, NULL) : NULL;
+  if (p == NULL || !bmPackGetChunk(pPack, (uint32_t)chunk, &entry) || entry.compression != BM_PACK_COMPRESSION_NONE ||
+      !bmVmModuleOpenLazy(m, p, entry.size, NULL))
+    return -1;
+  *pHash = entry.hash;
+  return chunk;
+}
+
+_Static_assert(BM_ACTORS_ATTACH_SLOTS == BM_ATTACH_SLOTS, "actors.h's count of attachment slots");
+_Static_assert(BM_ACTORS_SCREEN_SLOTS == BM_SCREENS_MAX, "actors.h's count of screen slots");
+
+// What is open changed: what was remembered of where (BmActorsOpenRef) is looked at again. (Its
+// count is one byte: once round, all of it is forgotten, so that none is taken for new.)
+static void bumpGen(BmActors *a)
+{
+  if (++a->openGen == 0)
+  {
+    a->openGen = 1;
+    memset(a->actorRef, 0, sizeof(a->actorRef));
+    memset(a->attachRef, 0, sizeof(a->attachRef));
+    memset(a->screenRef, 0, sizeof(a->screenRef));
+  }
+}
+
+// The pack's native code for the scripts (loadNative), NULL: none: a module opened gets its.
+static const BmVmNativeImage *s_native;
+
+// Whether the pack's `module`-th module was verified (remembered).
+static bool wasVerified(const BmActors *a, uint16_t module)
+{
+  return module < BM_ACTORS_VERIFIED && (a->verifiedBits[module >> 3] & (1u << (module & 7)));
+}
+
+// Remembers that the pack's `module`-th module was verified.
+static void noteVerified(BmActors *a, uint16_t module)
+{
+  if (module < BM_ACTORS_VERIFIED) a->verifiedBits[module >> 3] |= (uint8_t)(1u << (module & 7));
+}
+
+// Which of the pack's modules open module `slot` is (the directory says, by its first class).
+static uint16_t moduleNumber(const BmActors *a, uint8_t slot)
+{
+  return bmRead16(a->pDirectory + a->openFirst[slot] * 8u + 6);
+}
+
+// Whether open module `slot` has a class something runs now: an object (also the one whose
+// script runs, if it is gone), an attachment, a screen.
+static bool openInUse(const BmActors *a, uint8_t slot)
+{
+  const BmGame *g = (const BmGame *)(const void *)((const char *)a - offsetof(BmGame, actors));
+  uint16_t lo = a->openFirst[slot], hi = (uint16_t)(lo + a->modules[slot].classCount);
+#define IN(c) ((c) >= lo && (c) < hi)
+  for (uint8_t i = 0; i < a->count; i++)
+    if ((!a->gone[i] || i == a->current) && IN(a->classIndex[i])) return true;
+  for (uint8_t s = 0; s < BM_ATTACH_SLOTS; s++)
+    if (g->attachments.classKey[s] != 0 && g->attachments.cls[s] >= 0 && IN((uint16_t)g->attachments.cls[s])) return true;
+  for (uint8_t s = 0; s < g->screens.count; s++)
+    if (g->screens.cls[s] >= 0 && IN((uint16_t)g->screens.cls[s])) return true;
+#undef IN
+  return false;
+}
+
+// The open module class `cls` is in (opened now if need be: in a free place, else in that of
+// the one least recently asked for that nothing runs), and the class's index there; -1 if
+// there is no such class or no place.
+static int8_t openClassSlow(const BmActors *ca, uint16_t cls, uint16_t *pInModule)
+{
+  BmActors *a = (BmActors *)ca;   // (the cache changes; what it stands for does not)
+  if (cls >= a->classCount) return -1;
+  a->openTick++;
+  for (uint8_t s = 0; s < BM_ACTORS_OPEN; s++)
+    if (a->openChunk[s] >= 0 && cls >= a->openFirst[s] && cls < a->openFirst[s] + a->modules[s].classCount)
+    {
+      a->openUsed[s] = a->openTick;
+      if (pInModule != NULL) *pInModule = (uint16_t)(cls - a->openFirst[s]);
+      return (int8_t)s;
+    }
+  // Its module from the directory (left out of the pack, or refused: none).
+  uint16_t count;
+  const uint8_t *dir = directory(a, &count);
+  if (dir == NULL) return -1;
+  const uint8_t *e = dir + cls * 8u;
+  struct { BmVmModule m; uint32_t hash; uint16_t first; int32_t chunk; } w;
+  w.chunk = openNth(a, bmRead16(e + 6), &w.m, &w.hash);
+  if (w.chunk < 0 || e[5] >= w.m.classCount) return -1;
+  w.first = (uint16_t)(cls - e[5]);
+  // A free place, else the least recently asked for, if nothing runs of it (else the next).
+  int8_t place = -1;
+  for (uint8_t s = 0; s < BM_ACTORS_OPEN && place < 0; s++)
+    if (a->openChunk[s] < 0) place = (int8_t)s;
+  uint32_t tried = 0;
+  while (place < 0 && tried != (1u << BM_ACTORS_OPEN) - 1)
+  {
+    int8_t oldest = -1;
+    for (uint8_t s = 0; s < BM_ACTORS_OPEN; s++)
+      if (!(tried & (1u << s)) &&
+          (oldest < 0 || (uint16_t)(a->openTick - a->openUsed[s]) > (uint16_t)(a->openTick - a->openUsed[oldest])))
+        oldest = (int8_t)s;
+    tried |= 1u << oldest;
+    if (!openInUse(a, (uint8_t)oldest)) place = oldest;
+  }
+  if (place < 0)
+  {
+    bm_script_errors++;   // more modules run at once than are kept open
+    return -1;
+  }
+  a->modules[place] = w.m;
+  a->openChunk[place] = (int16_t)w.chunk;
+  a->openFirst[place] = w.first;
+  a->openHash[place] = w.hash;
+  a->openUsed[place] = a->openTick;
+  if (wasVerified(a, bmRead16(e + 6))) a->modules[place].verified = 1;   // (verified before: not again)
+  bumpGen(a);   // (what was remembered of where things are open is looked at again)
+  // Its native code, if the pack has some for it (a script pushed since has none: interpreted).
+  const BmVmNativeModule *pNative = s_native != NULL ? bmVmNativeFind(s_native, w.hash) : NULL;
+  if (pNative != NULL && !bmVmModuleSetNative(&a->modules[place], pNative)) bm_script_errors++;
+  if (pInModule != NULL) *pInModule = (uint16_t)(cls - w.first);
+  return place;
+}
+
+static int8_t openClass(const BmActors *a, uint16_t cls, uint16_t *pInModule)
+{
+  return openClassSlow(a, cls, pInModule);
+}
+
+// The module of class `cls` by what `r` remembers of where it is open (looked up, and
+// remembered, if that is not so any more); NULL if there is none. Its index there in
+// `pInModule`.
+static BmVmModule *refLookup(const BmActors *a, BmActorsOpenRef *r, uint16_t cls)
+{
+  uint16_t in = 0;
+  int8_t s = openClass(a, cls, &in);
+  if (s < 0) return NULL;
+  r->slot = (uint8_t)s;
+  r->cls = cls, r->in = (uint8_t)in, r->gen = a->openGen;
+  return &((BmActors *)a)->modules[s];
+}
+
+static BmVmModule *refModule(const BmActors *a, BmActorsOpenRef *r, uint16_t cls, uint16_t *pInModule)
+{
+  BmVmModule *m = r->gen == a->openGen && r->cls == cls ? &((BmActors *)a)->modules[r->slot] : refLookup(a, r, cls);
+  if (pInModule != NULL) *pInModule = r->in;
+  return m;
+}
+
+// The module class `cls` is in (open) and its index there; NULL if there is none.
+static BmVmModule *classModule(const BmActors *a, uint16_t cls, uint16_t *pInModule)
+{
+  int8_t s = openClass(a, cls, pInModule);
+  return s < 0 ? NULL : &((BmActors *)a)->modules[s];   // (the cache's: its verification goes on in it)
+}
+
+// The module an actor's class is in; its instance names the class by its index there.
+static inline BmVmModule *moduleOf(const BmActors *a, uint8_t i)
+{
+  const BmActorsOpenRef *r = &a->actorRef[i];
+  if (r->gen == a->openGen && r->cls == a->classIndex[i]) return &((BmActors *)a)->modules[r->slot];   // (asked for often)
+  return refLookup(a, &((BmActors *)a)->actorRef[i], a->classIndex[i]);
+}
+
+// The index of class `cls` in its module.
+static uint16_t inModule(const BmActors *a, uint16_t cls)
+{
+  uint16_t in = 0;
+  classModule(a, cls, &in);
+  return in;
+}
+
+// The index of an actor's class in its module.
+static inline uint16_t inModuleOf(const BmActors *a, uint8_t i)
+{
+  uint16_t in = 0;
+  refModule(a, &((BmActors *)a)->actorRef[i], a->classIndex[i], &in);
+  return in;
+}
+
+// The hash of the module an actor's class is in (a reload sees whether it changed).
+static uint32_t openHashOf(const BmActors *a, uint8_t i)
+{
+  int8_t s = openClass(a, a->classIndex[i], NULL);
+  return s < 0 ? 0 : a->openHash[s];
 }
 
 const BmVmModule *bmActorsModule(const BmActors *a, uint8_t i, uint16_t *pClassInModule)
 {
   if (i >= a->count || a->classIndex[i] >= a->classCount) return NULL;
-  if (pClassInModule != NULL) *pClassInModule = a->classInModule[a->classIndex[i]];
-  return moduleOf(a, i);
+  return classModule(a, a->classIndex[i], pClassInModule);
 }
 
 // The room object of actor i; one made at run time (spawn) has none and gets a point without
@@ -52,7 +260,7 @@ static const BmObjectView *objectOf(const BmGame *g, uint8_t i)
 
 static void loadInstance(const BmActors *a, uint8_t i, BmVmInstance *inst)
 {
-  inst->classIndex = a->classInModule[a->classIndex[i]];
+  inst->classIndex = a->actorRef[i].in;   // (moduleOf asked first: it is up to date)
   inst->state = a->state[i];
   inst->wait = a->wait[i];
   inst->pc = a->pc[i];
@@ -962,9 +1170,9 @@ static void hostFieldChanged(void *pContext, BmVmInstance *inst, uint16_t field)
   if (a->current == BM_ACTORS_ROOM)
   {
     // The room's attachments keep `save` variables by room, slot and field.
-    int8_t c = g->attachments.cls[a->currentSlot];
+    int16_t c = g->attachments.cls[a->currentSlot];
     if (c < 0) return;
-    bmVmClassField(&a->modules[a->classModule[(uint8_t)c]], inst->classIndex, (uint8_t)field, NULL, NULL, &flags, NULL);
+    bmVmClassField(refModule(a, &a->attachRef[a->currentSlot], (uint16_t)c, NULL), inst->classIndex, (uint8_t)field, NULL, NULL, &flags, NULL);
     if (!(flags & BM_SCRIPT_FIELD_SAVE)) return;
     key = roomSlotKey(g, a->currentSlot, field);
   }
@@ -1034,17 +1242,23 @@ static BmVmHost hostOf(BmGame *g)
 
 // --- Rooms ----------------------------------------------------------------------------------
 
+// The index of the class of `kind` named `name` (else, `name` NULL, whose name's hash is
+// `key`); -1: none. The pack's modules are looked through as they are (none opened for it).
+static int32_t findClass(const BmGame *g, uint8_t kind, const char *name, uint32_t key)
+{
+  int32_t found = -1;
+  uint16_t count;
+  const uint8_t *dir = directory(&g->actors, &count);
+  // (By the hash of its name: two names of one hash in a pack are not told apart.)
+  uint32_t want = name != NULL ? hashName(name) : key;
+  for (uint16_t c = 0; dir != NULL && c < count && found < 0; c++)
+    if (bmRead32(dir + c * 8u) == want && dir[c * 8u + 4] == kind) found = c;
+  return found;
+}
+
 static int32_t classNamed(const BmGame *g, const char *name)
 {
-  const BmActors *a = &g->actors;
-  for (uint16_t c = 0; c < a->classCount; c++)
-  {
-    const BmVmModule *m = &a->modules[a->classModule[c]];
-    if (bmVmClassKind(m, a->classInModule[c]) != BM_SCRIPT_KIND_ACTOR) continue;
-    const char *n = bmPackString(g->pPack, bmVmClassName(m, a->classInModule[c]));
-    if (n != NULL && strcmp(n, name) == 0) return c;
-  }
-  return -1;
+  return name != NULL ? findClass(g, BM_SCRIPT_KIND_ACTOR, name, 0) : -1;
 }
 
 static int8_t sheetNamed(const BmGame *g, const char *name)
@@ -1121,7 +1335,9 @@ static void findButtonNames(BmGame *g);
 static void loadNative(BmGame *g)
 {
   BmActors *a = &g->actors;
-  for (uint8_t m = 0; m < a->moduleCount; m++) bmVmModuleSetNative(&a->modules[m], NULL);
+  s_native = NULL;
+  for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++)
+    if (a->openChunk[m] >= 0) bmVmModuleSetNative(&a->modules[m], NULL);
   int32_t chunk = bmPackFindChunk(g->pPack, BM_CHUNK_MODN, 0);
   if (chunk < 0) return;
   uint32_t size = 0, slotSize = 0;
@@ -1138,66 +1354,64 @@ static void loadNative(BmGame *g)
 #endif
     return;
   }
-  // A module the image has no code for (a script pushed since) is interpreted.
-  for (uint8_t m = 0; m < a->moduleCount; m++)
+  s_native = pImage;
+  // A module the image has no code for (a script pushed since) is interpreted. (Those opened
+  // later get theirs as they open: openClass.)
+  for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++)
   {
-    const BmVmNativeModule *pNative = bmVmNativeFind(pImage, a->verifiedHash[m]);
+    if (a->openChunk[m] < 0) continue;
+    const BmVmNativeModule *pNative = bmVmNativeFind(pImage, a->openHash[m]);
     if (pNative != NULL && !bmVmModuleSetNative(&a->modules[m], pNative)) bm_script_errors++;
   }
 }
 
-// Opens the pack's script modules (only those that changed since the last time are verified
-// again) and lists their classes. Returns a hash over all of them.
+// Counts the pack's classes (its modules looked through: those that changed since the last
+// time, or another pack, close what was open of them) and binds the attachments and screens.
+// Returns a hash over all of the modules.
 static uint32_t loadModules(BmGame *g)
 {
   BmActors *a = &g->actors;
-  uint32_t hash = 0;
-  bool changed = false;
-  uint8_t n = 0;
-  for (int32_t chunk = bmPackFindChunk(g->pPack, BM_CHUNK_MODB, 0); chunk >= 0 && n < BM_ACTORS_MODULES;
-       chunk = bmPackFindChunk(g->pPack, BM_CHUNK_MODB, (uint32_t)chunk + 1))
+  bool changed = a->pPack != g->pPack;
+  if (changed)
   {
-    BmChunkEntry entry;
-    if (!bmPackGetChunk(g->pPack, (uint32_t)chunk, &entry) || entry.compression != BM_PACK_COMPRESSION_NONE || bmPackChunkData(g->pPack, (uint32_t)chunk, NULL) == NULL) continue;
-    uint32_t size = entry.size;
-    const uint8_t *p = bmPackChunkData(g->pPack, (uint32_t)chunk, NULL);
-    // The module that was verified when the pack was first used: no need to do it again.
-    if (n < a->moduleCount && a->pVerified[n] == p && a->verifiedHash[n] == entry.hash)
-    {
-      hash = hash * 31u + entry.hash;
-      n++;
-      continue;
-    }
-    const char *why = NULL;
-    changed = true;
-    // Its code is verified when it first runs (vm.h): a pack's many scripts start quickly.
-    if (!bmVmModuleOpenLazy(&a->modules[n], p, size, &why))
-    {
-      bm_script_errors++;
-#ifdef BM_PLATFORM_HOST
-      printf("script module refused: %s\n", why ? why : "unreadable");
-#endif
-      continue;
-    }
-    a->pVerified[n] = p;
-    a->verifiedHash[n] = entry.hash;
-    hash = hash * 31u + entry.hash;
-    n++;
+    // (A first time: the cache is empty.)
+    for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++) a->openChunk[m] = -1;
+    a->pPack = g->pPack;
   }
-  if (n != a->moduleCount) changed = true;
-  a->moduleCount = n;
+  // A hash over the modules (their chunks' hashes: none opened), and how many classes there
+  // are: the directory says, else the modules (looked through).
+  uint32_t hash = 0;
+  uint16_t modules = 0;
+  a->modbFirst = -1;
+  for (int32_t chunk = bmPackFindChunk(g->pPack, BM_CHUNK_MODB, 0); chunk >= 0; chunk = bmPackFindChunk(g->pPack, BM_CHUNK_MODB, (uint32_t)chunk + 1))
+  {
+    if (a->modbFirst < 0) a->modbFirst = (int16_t)chunk;
+    modules++;
+    BmChunkEntry entry;
+    if (bmPackChunkData(g->pPack, (uint32_t)chunk, NULL) != NULL && bmPackGetChunk(g->pPack, (uint32_t)chunk, &entry)) hash = hash * 31u + entry.hash;
+  }
+  uint16_t classes = 0;
+  a->pDirectory = findDirectory(g->pPack, &classes);
+  if (a->pDirectory == NULL) classes = 0;
+  if (hash != a->moduleHash) changed = true;
+  // The same modules, but elsewhere (a pack pushed over the link): what is open points there.
+  for (uint8_t m = 0; m < BM_ACTORS_OPEN && !changed; m++)
+    if (a->openChunk[m] >= 0 && bmPackChunkData(g->pPack, (uint32_t)a->openChunk[m], NULL) != a->modules[m].pData) changed = true;
+  a->classCount = classes;
+  a->moduleCount = modules;
+  // What changed is opened again when it is asked for (its class indices may be others now).
+  if (changed)
+  {
+    for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++) a->openChunk[m] = -1;
+    a->verifyModule = 0, a->probeModule = -1;
+    memset(a->verifiedBits, 0, sizeof(a->verifiedBits));
+    bumpGen(a);
+  }
+  a->pPack = g->pPack;
   if (changed) loadNative(g);
-  a->classCount = 0;
-  for (uint8_t m = 0; m < n; m++)
-    for (uint16_t c = 0; c < a->modules[m].classCount && a->classCount < BM_ACTORS_CLASSES; c++)
-    {
-      a->classModule[a->classCount] = m;
-      a->classInModule[a->classCount] = (uint8_t)c;
-      a->classCount++;
-    }
   a->hasModule = a->classCount != 0;
   if (changed) findButtonNames(g);
-  bmAttachmentsBind(g);   // the player's attachments find their classes in the table
+  bmAttachmentsBind(g);   // the player's attachments find their classes in the pack
   bmScreensBind(g);
   return hash;
 }
@@ -1230,11 +1444,11 @@ void bmActorsPrepareReload(BmGame *g)
   a->keepCount = a->count;
   for (uint8_t i = 0; a->keep && i < a->count; i++)
   {
-    uint16_t cls = a->classInModule[a->classIndex[i]];
+    uint16_t cls = inModuleOf(a, i);
     const BmVmModule *m = moduleOf(a, i);
     a->keepObject[i] = objectOf(g, i)->persistentId;
     a->keepClass[i] = hashName(bmPackString(g->pPack, bmVmClassName(m, cls)));
-    a->keepModule[i] = a->verifiedHash[a->classModule[a->classIndex[i]]];
+    a->keepModule[i] = openHashOf(a, i);
     a->keepLayout[i] = layoutHash(g, m, cls);
     a->keepState[i] = stateHash(g, m, cls, a->state[i]);
   }
@@ -1246,11 +1460,11 @@ static bool keepObject(BmGame *g, uint8_t i)
 {
   BmActors *a = &g->actors;
   if (i >= a->keepCount) return false;
-  uint16_t cls = a->classInModule[a->classIndex[i]];
+  uint16_t cls = inModuleOf(a, i);
   const BmVmModule *m = moduleOf(a, i);
   if (objectOf(g, i)->persistentId != a->keepObject[i] || hashName(bmPackString(g->pPack, bmVmClassName(m, cls))) != a->keepClass[i])
     return false;
-  if (a->verifiedHash[a->classModule[a->classIndex[i]]] == a->keepModule[i]) return true;   // the same script
+  if (openHashOf(a, i) == a->keepModule[i]) return true;   // the same script
   if (layoutHash(g, m, cls) != a->keepLayout[i]) return false;
   // The variables fit; the code changed: the same state (by name) from its start, or the start
   // state if there is no such state any more.
@@ -1266,16 +1480,40 @@ static bool keepObject(BmGame *g, uint8_t i)
   return true;
 }
 
+#define OPEN_WORDS 100   // what opening a module costs, in the verifier's words (its header read; some 7000 cycles)
+
 bool bmActorsVerifySome(BmGame *g, uint32_t words)
 {
   BmActors *a = &g->actors;
   bool more = false;
-  for (uint8_t m = 0; m < a->moduleCount && words > 0; m++)
+  // What is open first; then, in turn, the pack's other modules, opened (in a place of their
+  // own) to be verified ahead of their use: a module verified in the middle of play costs
+  // frames.
+  for (uint8_t m = 0; m < BM_ACTORS_OPEN && words > 0; m++)
   {
-    if (a->modules[m].verified != 0) continue;
-    if (!bmVmModuleVerifySome(&a->modules[m], &words, NULL)) bm_script_errors++;
+    if (a->openChunk[m] < 0) continue;
+    if (a->modules[m].verified == 0 && wasVerified(a, moduleNumber(a, m))) a->modules[m].verified = 1;   // (ahead)
+    if (a->modules[m].verified == 0 && !bmVmModuleVerifySome(&a->modules[m], &words, NULL)) bm_script_errors++;
+    if (a->modules[m].verified == 1) noteVerified(a, moduleNumber(a, m));
     more |= a->modules[m].verified == 0;
   }
+  // (An open costs its time too: one only with time to spare, counted as OPEN_WORDS.)
+  while (!more && words > 0 && (a->probeModule >= 0 || (a->verifyModule < a->moduleCount && words >= 2 * OPEN_WORDS)))
+  {
+    if (a->probeModule < 0)
+    {
+      uint16_t n = a->verifyModule++;
+      uint32_t hash;
+      words -= OPEN_WORDS;
+      if (wasVerified(a, n) || openNth(a, n, &a->probe, &hash) < 0) continue;
+      a->probeModule = (int16_t)n;
+    }
+    if (!bmVmModuleVerifySome(&a->probe, &words, NULL)) bm_script_errors++;
+    if (a->probe.verified == 0) return true;   // (on next time)
+    if (a->probe.verified == 1) noteVerified(a, (uint16_t)a->probeModule);
+    a->probeModule = -1;
+  }
+  more |= a->probeModule >= 0 || a->verifyModule < a->moduleCount;
   return more;
 }
 
@@ -1286,11 +1524,11 @@ void bmActorsVerifyInUse(BmGame *g)
 {
   BmActors *a = &g->actors;
   for (uint8_t i = 0; i < a->count; i++)
-    if (a->classIndex[i] < a->classCount && !bmVmModuleVerify(&a->modules[a->classModule[a->classIndex[i]]], NULL)) bm_script_errors++;
+    if (a->classIndex[i] < a->classCount && !bmVmModuleVerify(moduleOf(a, i), NULL)) bm_script_errors++;
   for (uint8_t s = 0; s < BM_ATTACH_SLOTS; s++)
   {
-    int8_t c = g->attachments.cls[s];
-    if (g->attachments.classKey[s] != 0 && c >= 0 && !bmVmModuleVerify(&a->modules[a->classModule[(uint8_t)c]], NULL)) bm_script_errors++;
+    int16_t c = g->attachments.cls[s];
+    if (g->attachments.classKey[s] != 0 && c >= 0 && !bmVmModuleVerify(classModule(a, (uint16_t)c, NULL), NULL)) bm_script_errors++;
   }
 }
 
@@ -1382,8 +1620,8 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
     // The anchor: a point as it is, a rectangle at its bottom centre.
     a->homeX[n] = BM_FIX(v->x + v->w / 2);
     a->homeY[n] = BM_FIX(v->y + v->h);
-    uint16_t spriteId = bmVmClassSprite(&a->modules[a->classModule[cls]], a->classInModule[cls]);
-    const char *clsName = bmPackString(g->pPack, bmVmClassName(&a->modules[a->classModule[cls]], a->classInModule[cls]));
+    uint16_t spriteId = bmVmClassSprite(classModule(a, cls, NULL), inModule(a, cls));
+    const char *clsName = bmPackString(g->pPack, bmVmClassName(classModule(a, cls, NULL), inModule(a, cls)));
     a->sheet[n] = sheetNamed(g, spriteId != BM_VM_NONE ? bmPackString(g->pPack, spriteId) : clsName);
     a->kind[n] = kind;
     applyKindLook(g, n);
@@ -1405,9 +1643,9 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
     a->homeX[total] = a->spawnHomeX[total];
     a->homeY[total] = a->spawnHomeY[total];
     uint16_t cls = a->classIndex[total];
-    uint16_t spriteId = bmVmClassSprite(&a->modules[a->classModule[cls]], a->classInModule[cls]);
+    uint16_t spriteId = bmVmClassSprite(classModule(a, cls, NULL), inModule(a, cls));
     a->sheet[total] = sheetNamed(g, spriteId != BM_VM_NONE ? bmPackString(g->pPack, spriteId)
-                                                          : bmPackString(g->pPack, bmVmClassName(&a->modules[a->classModule[cls]], a->classInModule[cls])));
+                                                          : bmPackString(g->pPack, bmVmClassName(classModule(a, cls, NULL), inModule(a, cls))));
     total++;
   }
   if (!fresh && !perObject && total != a->count) fresh = true;
@@ -1428,7 +1666,7 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
   {
     if (!fresh && keepObject(g, i)) continue;
     BmVmInstance inst;
-    bmVmInstanceInit(moduleOf(a, i), &inst, a->classInModule[a->classIndex[i]]);
+    bmVmInstanceInit(moduleOf(a, i), &inst, inModuleOf(a, i));
     // A push block left where it starts (puzzle.h): on top of the block.
     int32_t top;
     if (bmPuzzleBlockAt(g, BM_FIX_INT(a->homeX[i]), BM_FIX_INT(a->homeY[i]), &top)) a->homeY[i] = BM_FIX(top);
@@ -1489,10 +1727,11 @@ void bmActorsFrame(BmGame *g)
   for (uint8_t i = 0; i < a->count; i++)
   {
     if (a->gone[i]) continue;
+    const BmVmModule *m = moduleOf(a, i);
+    if (m == NULL) continue;
     BmVmInstance inst;
     loadInstance(a, i, &inst);
     a->current = i;
-    const BmVmModule *m = moduleOf(a, i);
     bmVmEvent(m, &host, &inst, BM_SCRIPT_EVENT_tick);
     bool touching = touchesPlayer(g, i);
     if (touching && !a->touching[i]) bmVmEvent(m, &host, &inst, BM_SCRIPT_EVENT_touch);
@@ -1676,16 +1915,16 @@ static bool spawnNamed(BmGame *g, const char *name, int32_t x, int32_t y, uint32
   BmAnimState none = { 0, 0, 0, 0 };
   setAnim(a, i, &none);
   const BmVmModule *m = moduleOf(a, i);
-  uint16_t spriteId = bmVmClassSprite(m, a->classInModule[cls]);
+  uint16_t spriteId = bmVmClassSprite(m, inModule(a, cls));
   a->sheet[i] = sheetNamed(g, spriteId != BM_VM_NONE ? bmPackString(g->pPack, spriteId) : name);
   BmVmInstance inst;
-  bmVmInstanceInit(m, &inst, a->classInModule[cls]);
+  bmVmInstanceInit(m, &inst, inModule(a, cls));
   if (record != 0)
   {
-    for (uint8_t f = 0; f < bmVmClassFieldCount(m, a->classInModule[cls]); f++)
+    for (uint8_t f = 0; f < bmVmClassFieldCount(m, inModule(a, cls)); f++)
     {
       uint8_t type;
-      bmVmClassField(m, a->classInModule[cls], f, NULL, &type, NULL, NULL);
+      bmVmClassField(m, inModule(a, cls), f, NULL, &type, NULL, NULL);
       if (type != BM_SCRIPT_RECORD) continue;
       inst.fields[f] = (int32_t)record;
       break;
@@ -1769,12 +2008,14 @@ void bmActorsEvent(BmGame *g, uint8_t i, BmScriptEvent event, int32_t arg)
 {
   BmActors *a = &g->actors;
   if (!a->hasModule || i >= a->count || a->gone[i]) return;
+  const BmVmModule *m = moduleOf(a, i);
+  if (m == NULL) return;
   BmVmHost host = hostOf(g);
   BmVmInstance inst;
   loadInstance(a, i, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = i;
-  bmVmEventWith(moduleOf(a, i), &host, &inst, event, arg);
+  bmVmEventWith(m, &host, &inst, event, arg);
   storeInstance(a, i, &inst);
   a->current = current;
   a->currentSlot = currentSlot;
@@ -1792,16 +2033,9 @@ bool bmActorsOwnObject(const BmGame *g, uint16_t objectIndex)
 
 // --- Attachments (attachments.h) ------------------------------------------------------------
 
-static int8_t attachmentClass(const BmGame *g, uint32_t key)
+static int16_t attachmentClass(const BmGame *g, uint32_t key)
 {
-  const BmActors *a = &g->actors;
-  for (uint16_t c = 0; c < a->classCount && key != 0; c++)
-  {
-    const BmVmModule *m = &a->modules[a->classModule[c]];
-    if (bmVmClassKind(m, a->classInModule[c]) != BM_SCRIPT_KIND_ATTACHMENT) continue;
-    if (hashName(bmPackString(g->pPack, bmVmClassName(m, a->classInModule[c]))) == key) return (int8_t)c;
-  }
-  return -1;
+  return key != 0 ? (int16_t)findClass(g, BM_SCRIPT_KIND_ATTACHMENT, NULL, key) : -1;
 }
 
 static uint16_t findString(const BmPack *pPack, const char *text)
@@ -1845,11 +2079,12 @@ static void slotEvent(BmGame *g, uint8_t slot, BmScriptEvent event, int32_t arg)
   BmActors *a = &g->actors;
   BmAttachments *t = &g->attachments;
   if (t->classKey[slot] == 0 || t->cls[slot] < 0) return;
-  uint8_t c = (uint8_t)t->cls[slot];
-  const BmVmModule *m = &a->modules[a->classModule[c]];
+  uint16_t c = (uint16_t)t->cls[slot], in = 0;
+  const BmVmModule *m = refModule(a, &a->attachRef[slot], c, &in);
+  if (m == NULL) return;
   BmVmHost host = hostOf(g);
   BmVmInstance inst;
-  loadSlot(t, slot, a->classInModule[c], &inst);
+  loadSlot(t, slot, in, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = ownerOf(slot);
   a->currentSlot = slot;
@@ -1857,7 +2092,7 @@ static void slotEvent(BmGame *g, uint8_t slot, BmScriptEvent event, int32_t arg)
   a->current = current;
   a->currentSlot = currentSlot;
   // The event may have detached or replaced this very attachment.
-  if (t->classKey[slot] != 0 && t->cls[slot] == (int8_t)c) storeSlot(t, slot, &inst);
+  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, &inst);
 }
 
 // tick(), state code and the lifetime of the attachment in `slot`.
@@ -1867,14 +2102,16 @@ static void slotFrame(BmGame *g, uint8_t slot)
   BmAttachments *t = &g->attachments;
   slotEvent(g, slot, BM_SCRIPT_EVENT_tick, 0);
   if (t->classKey[slot] == 0 || t->cls[slot] < 0) return;
-  uint8_t c = (uint8_t)t->cls[slot];
+  uint16_t c = (uint16_t)t->cls[slot], in = 0;
+  BmVmModule *m = refModule(a, &a->attachRef[slot], c, &in);
+  if (m == NULL) return;
   BmVmHost host = hostOf(g);
   BmVmInstance inst;
-  loadSlot(t, slot, a->classInModule[c], &inst);
+  loadSlot(t, slot, in, &inst);
   a->current = ownerOf(slot);
   a->currentSlot = slot;
-  bmVmStep(&a->modules[a->classModule[c]], &host, &inst);
-  if (t->classKey[slot] != 0 && t->cls[slot] == (int8_t)c) storeSlot(t, slot, &inst);
+  bmVmStep(m, &host, &inst);
+  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, &inst);
   // A lifetime ends after the frame's work.
   if (t->lifetime[slot] != 0 && --t->lifetime[slot] == 0)
   {
@@ -1953,18 +2190,18 @@ static const BmObjectView *roomObject(const BmGame *g)
 
 // A room attachment's variables: the room's `Class.variable` properties for its var(Category)
 // variables, then what its `save` variables kept.
-static void applyRoomValues(BmGame *g, uint8_t slot, uint8_t c, BmVmInstance *inst)
+static void applyRoomValues(BmGame *g, uint8_t slot, uint16_t c, BmVmInstance *inst)
 {
   BmActors *a = &g->actors;
-  const BmVmModule *m = &a->modules[a->classModule[c]];
-  const char *cls = bmPackString(g->pPack, bmVmClassName(m, a->classInModule[c]));
+  const BmVmModule *m = classModule(a, c, NULL);
+  const char *cls = bmPackString(g->pPack, bmVmClassName(m, inModule(a, c)));
   const BmObjectView *o = roomObject(g);
   size_t clsLen = cls != NULL ? strlen(cls) : 0;
-  for (uint8_t f = 0; f < bmVmClassFieldCount(m, a->classInModule[c]); f++)
+  for (uint8_t f = 0; f < bmVmClassFieldCount(m, inModule(a, c)); f++)
   {
     uint16_t nameId;
     uint8_t type, flags;
-    bmVmClassField(m, a->classInModule[c], f, &nameId, &type, &flags, NULL);
+    bmVmClassField(m, inModule(a, c), f, &nameId, &type, &flags, NULL);
     const char *name = bmPackString(g->pPack, nameId);
     for (uint16_t p = 0; o != NULL && cls != NULL && name != NULL && (flags & BM_SCRIPT_FIELD_EDITABLE) && p < o->propertyCount; p++)
     {
@@ -1992,20 +2229,20 @@ static bool attachKey(BmGame *g, uint8_t slot, uint32_t key, uint16_t lifetime, 
   BmActors *a = &g->actors;
   BmAttachments *t = &g->attachments;
   if (slot >= BM_ATTACH_SLOTS) return false;
-  int8_t c = attachmentClass(g, key);
+  int16_t c = attachmentClass(g, key);
   if (c < 0) return false;
   bmAttachmentsDetach(g, slot);
   BmVmInstance inst;
-  bmVmInstanceInit(&a->modules[a->classModule[(uint8_t)c]], &inst, a->classInModule[(uint8_t)c]);
-  if (slot >= BM_ATTACH_ROOM_FIRST) applyRoomValues(g, slot, (uint8_t)c, &inst);
+  bmVmInstanceInit(classModule(a, (uint16_t)c, NULL), &inst, inModule(a, (uint16_t)c));
+  if (slot >= BM_ATTACH_ROOM_FIRST) applyRoomValues(g, slot, (uint16_t)c, &inst);
   if (record != 0)
   {
     // Equipped: its first record<S> variable is the record it came with.
-    const BmVmModule *m = &a->modules[a->classModule[(uint8_t)c]];
-    for (uint8_t f = 0; f < bmVmClassFieldCount(m, a->classInModule[(uint8_t)c]); f++)
+    const BmVmModule *m = classModule(a, (uint16_t)c, NULL);
+    for (uint8_t f = 0; f < bmVmClassFieldCount(m, inModule(a, (uint16_t)c)); f++)
     {
       uint8_t type;
-      bmVmClassField(m, a->classInModule[(uint8_t)c], f, NULL, &type, NULL, NULL);
+      bmVmClassField(m, inModule(a, (uint16_t)c), f, NULL, &type, NULL, NULL);
       if (type != BM_SCRIPT_RECORD) continue;
       inst.fields[f] = (int32_t)record;
       break;
@@ -2211,16 +2448,9 @@ void bmAttachmentsEnterRoom(BmGame *g)
 
 // --- Screens (screens.h) --------------------------------------------------------------------
 
-static int8_t screenClass(const BmGame *g, uint32_t key)
+static int16_t screenClass(const BmGame *g, uint32_t key)
 {
-  const BmActors *a = &g->actors;
-  for (uint16_t c = 0; c < a->classCount && key != 0; c++)
-  {
-    const BmVmModule *m = &a->modules[a->classModule[c]];
-    if (bmVmClassKind(m, a->classInModule[c]) != BM_SCRIPT_KIND_SCREEN) continue;
-    if (hashName(bmPackString(g->pPack, bmVmClassName(m, a->classInModule[c]))) == key) return (int8_t)c;
-  }
-  return -1;
+  return key != 0 ? (int16_t)findClass(g, BM_SCRIPT_KIND_SCREEN, NULL, key) : -1;
 }
 
 static void loadScreen(const BmScreens *t, uint8_t s, uint16_t classInModule, BmVmInstance *inst)
@@ -2248,12 +2478,13 @@ static void screenRun(BmGame *g, uint8_t s, BmScriptEvent event, int32_t arg, bo
   BmActors *a = &g->actors;
   BmScreens *t = &g->screens;
   if (s >= t->count || t->cls[s] < 0) return;
-  uint8_t c = (uint8_t)t->cls[s];
+  uint16_t c = (uint16_t)t->cls[s], in = 0;
   uint32_t key = t->classKey[s];
-  const BmVmModule *m = &a->modules[a->classModule[c]];
+  BmVmModule *m = refModule(a, &a->screenRef[s], c, &in);
+  if (m == NULL) return;
   BmVmHost host = hostOf(g);
   BmVmInstance inst;
-  loadScreen(t, s, a->classInModule[c], &inst);
+  loadScreen(t, s, in, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = BM_ACTORS_SCREEN;
   a->currentSlot = s;
@@ -2262,7 +2493,7 @@ static void screenRun(BmGame *g, uint8_t s, BmScriptEvent event, int32_t arg, bo
   a->current = current;
   a->currentSlot = currentSlot;
   // The screen may have closed itself (or opened another one in its place).
-  if (s < t->count && t->classKey[s] == key && t->cls[s] == (int8_t)c) storeScreen(t, s, &inst);
+  if (s < t->count && t->classKey[s] == key && t->cls[s] == (int16_t)c) storeScreen(t, s, &inst);
 }
 
 // The room behind open screens is darkened; the UI layer (background 3) is not.
@@ -2277,11 +2508,11 @@ bool bmScreensOpen(BmGame *g, uint16_t className)
   BmActors *a = &g->actors;
   BmScreens *t = &g->screens;
   uint32_t key = hashName(bmPackString(g->pPack, className));
-  int8_t c = screenClass(g, key);
+  int16_t c = screenClass(g, key);
   if (c < 0 || t->count >= BM_SCREENS_MAX) return false;
   uint8_t s = t->count++;
   BmVmInstance inst;
-  bmVmInstanceInit(&a->modules[a->classModule[(uint8_t)c]], &inst, a->classInModule[(uint8_t)c]);
+  bmVmInstanceInit(classModule(a, (uint16_t)c, NULL), &inst, inModule(a, (uint16_t)c));
   t->classKey[s] = key;
   t->cls[s] = c;
   storeScreen(t, s, &inst);

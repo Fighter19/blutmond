@@ -28,7 +28,7 @@ typedef struct BmScreens
   int32_t fields[BM_SCREENS_MAX * BM_SCRIPT_MAX_FIELDS];
   uint8_t repeat;                         // frames a direction has been held
   // Derived: the class in the actors' class table, or -1; the buttons' names (string ids).
-  int8_t cls[BM_SCREENS_MAX];
+  int16_t cls[BM_SCREENS_MAX];
   uint16_t buttonName[10];
 } BmScreens;
 

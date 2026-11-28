@@ -47,7 +47,7 @@ typedef struct BmAttachments
   int16_t statAdded[BM_ATTACH_SLOTS * BM_ATTACH_STATS];
   uint32_t abilityKey[BM_ATTACH_ABILITY_SLOTS];   // the ability record in each ability slot, 0 none
   // Derived: the class in the actors' class table, or -1 (not in the pack now: the slot rests).
-  int8_t cls[BM_ATTACH_SLOTS];
+  int16_t cls[BM_ATTACH_SLOTS];
   uint16_t occupied;                      // a bit per slot with an attachment: nothing to do if 0
   uint16_t buttonName[8];                 // string ids of the game buttons' names
 } BmAttachments;
