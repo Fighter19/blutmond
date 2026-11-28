@@ -5,6 +5,7 @@
   <property name="room_id" value="frozen_pond" />
   <property name="title" value="The frozen pond" />
   <property name="backdrop" value="#1c2438" />
+  <property name="attach" value="Rink" />
  </properties>
  <tileset firstgid="1" name="frozen_pond_tiles" tilewidth="16" tileheight="16" tilecount="301" columns="16">
   <image source="frozen_pond_tiles.png" width="256" height="304" />
@@ -82,23 +83,6 @@
    <point />
    <properties>
     <property name="size" value="240" />
-    <property name="gold" value="20" />
-    <property name="silver" value="28" />
-    <property name="flag" value="PondSkated" />
-    <property name="exit_room" value="riverside" />
-    <property name="exit_x" value="240" />
-    <property name="exit_y" value="128" />
-    <property name="text_gates" value="Gates" />
-    <property name="text_time" value="Time" />
-    <property name="text_best" value="Best" />
-    <property name="text_start" value="A: start  B: leave" />
-    <property name="text_again" value="A: again  B: leave" />
-    <property name="text_done" value="Finished!" />
-    <property name="text_new" value="A new best!" />
-    <property name="text_go" value="Go!" />
-    <property name="text_gold" value="Gold" />
-    <property name="text_silver" value="Silver" />
-    <property name="text_bronze" value="Bronze" />
    </properties>
   </object>
   <object id="3" name="gate_1" type="SkateGate" x="288" y="246">

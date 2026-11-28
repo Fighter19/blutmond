@@ -630,6 +630,9 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
   case BM_SCRIPT_API_ui_gauge:
     bmUiGauge(&g->ui, args[0], args[1], args[2], args[3], 100);
     break;
+  case BM_SCRIPT_API_ui_cleared:
+    *result = g->hudDirty;
+    break;
   case BM_SCRIPT_API_ui_clear:
     bmUiClearRect(&g->ui, args[0], args[1], args[2], args[3]);
     break;
@@ -1055,6 +1058,8 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
   case BM_SCRIPT_API_set_scale:
   case BM_SCRIPT_API_set_beam:
   case BM_SCRIPT_API_set_solid:
+  case BM_SCRIPT_API_skate_mode:
+  case BM_SCRIPT_API_skate_gates:
     *result = bmGameStoryCall(g, i, api, args);
     break;
   case BM_SCRIPT_API_layer_track:

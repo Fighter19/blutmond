@@ -86,6 +86,7 @@ int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t 
     if (current < BM_ACTORS_MAX) s_scale[current] = (uint8_t)(args[0] <= 100 ? 0 : args[0] > 200 ? 200 : args[0]);
     return 0;
   }
+  if (api == BM_SCRIPT_API_skate_mode || api == BM_SCRIPT_API_skate_gates) return bmSkateCall(g, api, args);
   if (api == BM_SCRIPT_API_set_snow)
   {
     g->snow = (uint8_t)(args[0] < 0 ? 0 : args[0] > 100 ? 100 : args[0]);

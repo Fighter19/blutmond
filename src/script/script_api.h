@@ -176,7 +176,10 @@ typedef enum BmScriptType {
   X(set_snow,          VOID, 1, INT,   VOID,  VOID,  VOID, 0) \
   X(set_scale,         VOID, 1, INT,   VOID,  VOID,  VOID, 0) \
   X(set_beam,          VOID, 3, INT,   INT,   INT,   VOID, 0) \
-  X(set_solid,         VOID, 2, INT,   INT,   VOID,  VOID, 0)
+  X(set_solid,         VOID, 2, INT,   INT,   VOID,  VOID, 0) \
+  X(skate_mode,        VOID, 1, INT,   VOID,  VOID,  VOID, 0) \
+  X(skate_gates,       INT,  1, BOOL,  VOID,  VOID,  VOID, 0) \
+  X(ui_cleared,        BOOL, 0, VOID,  VOID,  VOID,  VOID, 0)
 
 // record_get(table, key, field), record_count(table), record_at(table, index): what the
 // compiler makes of record<S> values (docs/plans/structures.md §6). table: string id of the
@@ -340,6 +343,15 @@ typedef enum BmScriptType {
 // set_solid(w, h): the object a solid box (w x h standing on its anchor) the player stands on
 // and walks against, as a push block (0, 0: not). Until the room is left. Nothing in the
 // multiboot images.
+//
+// skate_mode(mode), skate_gates(all): on a skating rink (a room with a SkateRink, skate.h),
+// what the skater does: 0 back at the start, standing; 1 skating (the D-pad, A and B steer
+// them, the gates count); 2 gliding out (slowing down, not steered); 3 standing where they are.
+// skate_gates(false) is how many gates were passed in this run (from the start: mode 0), (true)
+// how many there are. Nothing off a rink, and nothing in the multiboot images.
+//
+// ui_cleared(): whether the UI layer was cleared this frame (a menu closed, a room entered):
+// what a script shows there is to be drawn again.
 //
 // set_scale(percent): the object drawn that much of its size (100: as it is; up to 200),
 // about its anchor (affine sprites); its boxes stay as the sheet has them. Until the room is

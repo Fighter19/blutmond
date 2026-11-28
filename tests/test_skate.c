@@ -1,6 +1,7 @@
-// The skating minigame (src/world/skate.h) on the frozen pond of the cooked test level (the path
+// The skating minigame (src/world/skate.h, and its game: assets/mitsuki/pond/rink.ms) on the frozen pond of the cooked test level (the path
 // to the pack as the first argument): the start, how the skates move, bouncing off the edge and
 // a rock, a whole run through the gates to the result, skating again, leaving.
+#include "attachments.h"
 #include "device.h"
 #include "figure.h"
 #include "game.h"
@@ -51,10 +52,37 @@ static void frames(int n, uint16_t keys)
   }
 }
 
-static BmSkateStatus status(void)
+// The game on the ice (the room's attachment Rink, assets/mitsuki/pond/rink.ms): its phase.
+enum { PH_OFF = 0, PH_READY, PH_COUNTDOWN, PH_RUN, PH_DONE, PH_LEAVING };
+
+// What the engine's part tells (skate.h) and the script's variables (rink.ms, in their order:
+// Phase, Clock, Best, Result: the medal and 4 for a new best).
+typedef struct Seen
 {
-  BmSkateStatus s;
-  bmSkateStatus(&s_game, &s);
+  int phase, gates, gateCount, medal;
+  bool newBest;
+  uint32_t frames, best;
+  int32_t u, v, speed;
+  uint8_t heading, mode;
+  uint16_t bumps;
+} Seen;
+
+static Seen status(void)
+{
+  BmSkateStatus e;
+  bmSkateStatus(&s_game, &e);
+  Seen s = { 0 };
+  s.gates = e.gates, s.gateCount = e.gateCount, s.u = e.u, s.v = e.v, s.speed = e.speed, s.heading = e.heading, s.mode = e.mode;
+  s.bumps = e.bumps;
+  const BmAttachments *t = &s_game.attachments;
+  uint32_t rink = 2166136261u;
+  for (const char *p = "Rink"; *p; p++) rink = (rink ^ (uint8_t)*p) * 16777619u;
+  for (int slot = BM_ATTACH_ROOM_FIRST; e.on && slot < BM_ATTACH_SLOTS; slot++)
+  {
+    if (t->classKey[slot] != rink) continue;
+    const int32_t *f = &t->fields[slot * BM_SCRIPT_MAX_FIELDS];
+    s.phase = f[0], s.frames = (uint32_t)f[1], s.best = (uint32_t)f[2], s.medal = f[3] % 4, s.newBest = f[3] >= 4;
+  }
   return s;
 }
 
@@ -70,7 +98,7 @@ static void startRun(void)
 {
   frames(1, BM_KEY_A);
   frames(1, 0);
-  for (int i = 0; i < 200 && status().phase == BM_SKATE_COUNTDOWN; i++) frames(1, 0);
+  for (int i = 0; i < 200 && status().phase == PH_COUNTDOWN; i++) frames(1, 0);
 }
 
 // --- A pilot: skates through the gates in order --------------------------------------------------
@@ -119,7 +147,7 @@ static uint16_t keysFor(uint8_t angle)
 // be going); braking when coming in too fast.
 static uint16_t pilot(int32_t *pLastU, int32_t *pLastV)
 {
-  BmSkateStatus s = status();
+  Seen s = status();
   int32_t vu = (s.u - *pLastU) * 256, vv = (s.v - *pLastV) * 256;   // fix, a frame
   *pLastU = s.u;
   *pLastV = s.v;
@@ -148,7 +176,7 @@ static uint32_t playRun(void)
   for (int i = 0; i < 90 * 60; i++)
   {
     frames(1, pilot(&lastU, &lastV));
-    if (status().phase != BM_SKATE_RUN) return status().frames;
+    if (status().phase != PH_RUN) return status().frames;
   }
   return 0;
 }
@@ -162,19 +190,19 @@ static void testTheStart(void)
 {
   startOnThePond();
   frames(2, 0);
-  BmSkateStatus s = status();
+  Seen s = status();
   TEST_ASSERT(strcmp(bmGameRoomId(&s_game), "frozen_pond") == 0);
-  TEST_ASSERT(s.phase == BM_SKATE_READY && s.gates == 0 && s.gateCount == 8 && s.frames == 0);
+  TEST_ASSERT(s.phase == PH_READY && s.gates == 0 && s.gateCount == 8 && s.frames == 0);
   TEST_ASSERT(s_game.sound.players[0].playing && strcmp(bmPackString(&s_pack, s_game.sound.players[0].nameId), "ice_waltz") == 0);
   TEST_ASSERT(s_game.hudHidden);
   int32_t u = s.u, v = s.v;
   // Not a walk: the player stands where the skater is, and the D-pad does nothing yet.
   frames(30, BM_KEY_UP);
-  TEST_ASSERT(status().u == u && status().v == v && status().phase == BM_SKATE_READY);
+  TEST_ASSERT(status().u == u && status().v == v && status().phase == PH_READY);
   int32_t ox = 288, oy = 72;   // the rink's top corner (tools/make_pond.py)
   TEST_ASSERT(BM_FIX_INT(s_game.player.x) == ox + u - v && BM_FIX_INT(s_game.player.y) == oy + (u + v) / 2);
   startRun();
-  TEST_ASSERT(status().phase == BM_SKATE_RUN && status().frames <= 1);
+  TEST_ASSERT(status().phase == PH_RUN && status().frames <= 1);
   TEST_ASSERT(s_game.frame >= 2 + 30 + 120);
 }
 
@@ -185,19 +213,19 @@ static void testTheSkates(void)
   startOnThePond();
   frames(1, 0);
   startRun();
-  BmSkateStatus s0 = status();
+  Seen s0 = status();
   frames(40, BM_KEY_UP);   // up the screen: along -u and -v
-  BmSkateStatus s1 = status();
+  Seen s1 = status();
   TEST_ASSERT(s1.u < s0.u - 10 && s1.v < s0.v - 10);
   TEST_ASSERT(s1.speed > 256);
   // Gliding: after half a second still most of the speed.
   frames(30, 0);
-  BmSkateStatus s2 = status();
+  Seen s2 = status();
   TEST_ASSERT(s2.speed > s1.speed * 3 / 4 && s2.u < s1.u && s2.v < s1.v);
   // Turning back down: a few frames later the heading has not come round, the skater still
   // goes up.
   frames(6, BM_KEY_DOWN);
-  BmSkateStatus s3 = status();
+  Seen s3 = status();
   uint8_t turned = (uint8_t)(s3.heading - s2.heading);
   TEST_ASSERT(turned != 0 && turned != 128);
   TEST_ASSERT(s3.u < s2.u && s3.v < s2.v);
@@ -222,7 +250,7 @@ static void testBouncing(void)
   startRun();
   // Down-right: along +u, to the front right edge.
   for (int i = 0; i < 400 && status().bumps == 0; i++) frames(1, BM_KEY_DOWN | BM_KEY_RIGHT);
-  BmSkateStatus s = status();
+  Seen s = status();
   TEST_ASSERT(s.bumps >= 1);
   TEST_ASSERT(s.u <= 240 - 4 && s.u > 200);
   frames(4, 0);
@@ -252,38 +280,38 @@ static void testARunToTheEnd(void)
   TEST_ASSERT(!flagOn("PondSkated"));
   startRun();
   uint32_t time = playRun();
-  BmSkateStatus s = status();
+  Seen s = status();
   printf("    a run of %u.%u s, %u bumps, medal %u\n", (unsigned)(time / 60), (unsigned)(time % 60 / 6), (unsigned)s.bumps,
          (unsigned)s.medal);
   TEST_ASSERT(time != 0);
-  TEST_ASSERT(s.phase == BM_SKATE_DONE && s.gates == 8);
+  TEST_ASSERT(s.phase == PH_DONE && s.gates == 8);
   TEST_ASSERT(s.best == time && !s.newBest && s.medal >= 1 && s.medal <= 3);
   TEST_ASSERT(flagOn("PondSkated"));
   // The clock stopped; the result waits for A or B.
   frames(60, 0);
-  TEST_ASSERT(status().frames == time && status().phase == BM_SKATE_DONE);
+  TEST_ASSERT(status().frames == time && status().phase == PH_DONE);
   // Again: straight into the countdown, the best time kept.
   frames(1, BM_KEY_A);
   frames(1, 0);
-  TEST_ASSERT(status().phase == BM_SKATE_COUNTDOWN && status().gates == 0 && status().best == time);
-  for (int i = 0; i < 200 && status().phase == BM_SKATE_COUNTDOWN; i++) frames(1, 0);
+  TEST_ASSERT(status().phase == PH_COUNTDOWN && status().gates == 0 && status().best == time);
+  for (int i = 0; i < 200 && status().phase == PH_COUNTDOWN; i++) frames(1, 0);
   // Select during a run: back to the start.
   frames(30, BM_KEY_UP);
   frames(1, BM_KEY_SELECT);
   frames(1, 0);
-  TEST_ASSERT(status().phase == BM_SKATE_READY && status().frames == 0);
+  TEST_ASSERT(status().phase == PH_READY && status().frames == 0);
   // B leaves: a teleport to the riverside, where the player walks again.
   frames(1, BM_KEY_B);
   frames(80, 0);
   TEST_ASSERT(strcmp(bmGameRoomId(&s_game), "riverside") == 0);
-  TEST_ASSERT(status().phase == BM_SKATE_OFF && !s_game.hudHidden);
+  TEST_ASSERT(status().phase == PH_OFF && !s_game.hudHidden);
   int32_t x = BM_FIX_INT(s_game.player.x);
   frames(30, BM_KEY_LEFT);
   TEST_ASSERT(BM_FIX_INT(s_game.player.x) < x - 20 && s_game.player.onGround);
   // The best time stays in the save game's store: back on the pond, it is there.
   bmGameMovePlayer(&s_game, (uint32_t)bmGameFindRoom(&s_pack, "frozen_pond"), 288, 286);
   frames(2, 0);
-  TEST_ASSERT(status().phase == BM_SKATE_READY && status().best == time);
+  TEST_ASSERT(status().phase == PH_READY && status().best == time);
 }
 
 int main(int argc, char **argv)

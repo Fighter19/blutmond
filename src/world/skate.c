@@ -3,7 +3,8 @@
  * Copyright (C) 2025 Blutmond contributors
  */
 
-// The skating minigame (skate.h, docs/plans/skating.md). The skater moves on the floor of the
+// The skating minigame's engine part (skate.h, docs/plans/skating.md; the game on the ice is the
+// room's script, rink.ms). The skater moves on the floor of the
 // rink, (u, v) in fix (24.8) floor pixels; the player's body is put where that is on screen each
 // frame, so the camera, the player's figure and its animations work as everywhere else. The
 // skates are modelled by a heading and a speed split into a part along the heading and one
@@ -13,15 +14,12 @@
 
 #include "skate.h"
 
-#include "actors.h"
 #include "effects.h"
 #include "figure.h"
 #include "game.h"
 #include "hal.h"
-#include "inventory.h"
+#include "script_api.h"
 #include "sound.h"
-#include "text.h"
-#include "ui.h"
 #include "video.h"
 
 #include <string.h>
@@ -37,8 +35,6 @@
 #define KICK_FRAMES 40        // between two kicks
 #define HOP_FRAMES 14         // a kick's hop
 #define FACING 40             // pushing on only while the heading is this close to the D-pad's way
-#define COUNT_STEP 40         // frames per number of the countdown
-#define RESULT_DELAY 40       // frames from the last gate to the result
 #define BUMP_SOUND 96         // fix: a bounce at least this fast is heard
 
 // Sprite tiles after the other built-in ones (game.c keeps T_COUNT of them free: BUILTIN_TILES),
@@ -76,55 +72,22 @@ typedef struct Skate
   uint8_t gateCount, rockCount;
   SkateGate gates[MAX_GATES];
   SkateRock rocks[MAX_ROCKS];
-  uint16_t gold, silver;  // seconds
-  uint16_t flag;          // string id, 0xFFFF none
-  int32_t exitRoom;       // -1 none
-  int16_t exitX, exitY;
-  uint32_t bestKey;
-  uint16_t text[13];      // string ids of what it says, 0xFFFF: the English one
-  // The run.
-  uint8_t phase;
-  uint16_t timer;         // frames in this phase
-  uint32_t clock;         // frames of the run
+  // The skater (the script says what they do: mode).
+  uint8_t mode;           // BmSkateMode
   int32_t u, v, vu, vv;   // fix
   uint8_t heading;
   uint8_t next;           // gates passed
   uint8_t kick, hop;
   bool pushing;
   uint16_t bumps;
-  uint8_t medal;
-  bool newBest;
-  uint32_t best;
   // Ice sprayed by the skates (seen only): where (room pixels, fix), how fast, age (0: none).
   int32_t sprayX[MAX_SPRAY], sprayY[MAX_SPRAY];
   int16_t sprayVX[MAX_SPRAY], sprayVY[MAX_SPRAY];
   uint8_t sprayAge[MAX_SPRAY];
   uint8_t sprayNext;
-  // What the UI layer shows of it (redrawn when it changes).
-  uint8_t shownPhase, shownGates, shownStep;
-  int32_t shownTenths;
-  bool shownBox;
 } Skate;
 
 static Skate s_skate BM_EWRAM_BSS;
-
-enum { TX_GATES, TX_TIME, TX_BEST, TX_START, TX_AGAIN, TX_DONE, TX_NEW, TX_GO, TX_GOLD, TX_SILVER, TX_BRONZE, TX_COUNT };
-static const char *const s_textKeys[TX_COUNT] = { "text_gates", "text_time", "text_best", "text_start", "text_again", "text_done",
-                                                   "text_new", "text_go", "text_gold", "text_silver", "text_bronze" };
-static const char *const s_textEnglish[TX_COUNT] = { "Gates", "Time", "Best", "A: start  B: leave", "A: again  B: leave", "Finished!",
-                                                      "A new best!", "Go!", "Gold", "Silver", "Bronze" };
-
-static const char *text(const BmGame *g, int which)
-{
-  const char *t = s_skate.text[which] != 0xFFFF ? bmText(g->pPack, g->language, s_skate.text[which]) : NULL;
-  return t != NULL ? t : s_textEnglish[which];
-}
-
-static uint32_t fnv(const char *s, uint32_t h)
-{
-  for (; s != NULL && *s != 0; s++) h = (h ^ (uint8_t)*s) * 16777619u;
-  return h;
-}
 
 // --- The rink from the room's objects ---------------------------------------------------------
 
@@ -136,16 +99,6 @@ static int32_t numberOr(const BmGame *g, const BmObjectView *o, const char *key,
   if (*t == '-') sign = -1, t++;
   for (; *t >= '0' && *t <= '9'; t++) v = v * 10 + (*t - '0');
   return v * sign;
-}
-
-static uint16_t stringIdOf(const BmGame *g, const BmObjectView *o, const char *key)
-{
-  for (uint16_t i = 0; i < o->propertyCount; i++)
-  {
-    const char *k = bmPackString(g->pPack, bmRead16(o->pProperties + i * 4));
-    if (k != NULL && strcmp(k, key) == 0) return bmRead16(o->pProperties + i * 4 + 2);
-  }
-  return 0xFFFF;
 }
 
 // Room pixel (x, y) to floor (fix).
@@ -266,18 +219,6 @@ static void enter(BmGame *g)
   s->ox = rink->x;
   s->oy = rink->y;
   s->size = numberOr(g, rink, "size", 240);
-  s->gold = (uint16_t)numberOr(g, rink, "gold", 0);
-  s->silver = (uint16_t)numberOr(g, rink, "silver", 0);
-  s->flag = stringIdOf(g, rink, "flag");
-  const char *exitRoom = bmGameObjectProperty(g, rink, "exit_room");
-  s->exitRoom = exitRoom != NULL ? bmGameFindRoom(g->pPack, exitRoom) : -1;
-  s->exitX = (int16_t)numberOr(g, rink, "exit_x", 0);
-  s->exitY = (int16_t)numberOr(g, rink, "exit_y", 0);
-  for (int k = 0; k < TX_COUNT; k++) s->text[k] = stringIdOf(g, rink, s_textKeys[k]);
-  s->bestKey = fnv(bmGameRoomId(g), 2166136261u) ^ 0x534B4154u;   // "SKAT"
-  bool found = false;
-  int32_t best = bmActorsStoreGet(g, s->bestKey, &found);
-  s->best = found && best > 0 ? (uint32_t)best : 0;
   // The gates by their order, the rocks, the start.
   for (uint16_t i = 0; i < g->objectCount; i++)
   {
@@ -304,8 +245,6 @@ static void enter(BmGame *g)
   // Facing the first gate.
   s->startHeading = s->gateCount != 0 ? bmAngleOf(s->gates[0].u - s->startU, s->gates[0].v - s->startV) : 0;
   loadGraphics(g);
-  // A little snow falling over the pond (story.c; too much would whiten the ice).
-  g->snow = 24;
   toStart(g);
 }
 
@@ -331,9 +270,7 @@ static void placePlayer(BmGame *g)
 static void toStart(BmGame *g)
 {
   Skate *s = &s_skate;
-  s->phase = BM_SKATE_READY;
-  s->timer = 0;
-  s->clock = 0;
+  s->mode = BM_SKATE_START;
   s->u = s->startU;
   s->v = s->startV;
   s->vu = s->vv = 0;
@@ -342,9 +279,6 @@ static void toStart(BmGame *g)
   s->kick = s->hop = 0;
   s->pushing = false;
   s->bumps = 0;
-  s->medal = 0;
-  s->newBest = false;
-  s->shownPhase = 0xFF;
   placePlayer(g);
 }
 
@@ -481,185 +415,14 @@ static void skate(BmGame *g, uint16_t keys, uint16_t pressed, bool steering)
   // (Touching without coming at it, 1, is no bump.)
   if (hit > 1) bumped(g, hit);
   // Through the next gate: from one side of its line to the other between its flags.
-  if (s->phase == BM_SKATE_RUN && s->next < s->gateCount)
+  if (s->mode == BM_SKATE_ON && s->next < s->gateCount)
   {
     const SkateGate *t = &s->gates[s->next];
     int32_t ru = s->u - t->u, rv = s->v - t->v, pru = pu - t->u, prv = pv - t->v;
     int32_t side = (t->du * rv - t->dv * ru) / 256, sideBefore = (t->du * prv - t->dv * pru) / 256;
     int32_t on = (t->du * ru + t->dv * rv) / 256;
-    if ((side < 0) != (sideBefore < 0) && on <= t->width * 256 && on >= -t->width * 256)
-    {
-      s->next++;
-      bmSoundPlayEffect(&g->sound, s->next == s->gateCount ? "fanfare" : "pickup");
-      if (s->next == s->gateCount)
-      {
-        s->phase = BM_SKATE_DONE;
-        s->timer = 0;
-      }
-    }
+    if ((side < 0) != (sideBefore < 0) && on <= t->width * 256 && on >= -t->width * 256) s->next++;   // (the script hears of it)
   }
-}
-
-// --- The end, and leaving --------------------------------------------------------------------
-
-static void finish(BmGame *g)
-{
-  Skate *s = &s_skate;
-  uint32_t seconds = s->clock / 60;
-  s->medal = s->gold != 0 && seconds < s->gold ? 1 : s->silver != 0 && seconds < s->silver ? 2 : 3;
-  if (s->best == 0 || s->clock < s->best)
-  {
-    s->newBest = s->best != 0;
-    s->best = s->clock;
-    bmActorsStorePut(g, s->bestKey, (int32_t)s->clock);
-  }
-  // The story hears of it (story.c: a flag is a key in the inventory under its name's hash).
-  if (s->flag != 0xFFFF)
-  {
-    uint32_t key = fnv(bmPackString(g->pPack, s->flag), 2166136261u) ^ 0x464C4147u;   // "FLAG"
-    if (bmInventoryCount(&g->inventory, key) == 0) bmInventoryGive(&g->inventory, key, 1);
-  }
-}
-
-static void leave(BmGame *g)
-{
-  Skate *s = &s_skate;
-  if (s->exitRoom < 0 || !bmEffectsTeleport(g, (uint32_t)s->exitRoom, s->exitX, s->exitY)) return;
-  s->phase = BM_SKATE_LEAVING;
-  s->vu = s->vv = 0;
-}
-
-// --- What the UI layer shows ------------------------------------------------------------------
-
-#define HUD_COL 18
-#define BOX_COL 2
-#define BOX_W 26
-
-static void clockText(char *out, uint32_t frames)
-{
-  // Seconds and tenths: "123.4".
-  uint32_t tenths = frames / 6;
-  char digits[12];
-  int n = 0;
-  uint32_t whole = tenths / 10;
-  do digits[n++] = (char)('0' + whole % 10), whole /= 10; while (whole != 0 && n < 10);
-  int k = 0;
-  while (n > 0) out[k++] = digits[--n];
-  out[k++] = '.';
-  out[k++] = (char)('0' + tenths % 10);
-  out[k] = 0;
-}
-
-static int cellsOf(const char *t)
-{
-  int cells = 0;
-  for (const char *p = t; *p; p++) cells += ((uint8_t)*p & 0xC0) != 0x80;   // (UTF-8: a cell a letter)
-  return cells;
-}
-
-static void labelRight(BmUi *ui, int right, int row, const char *t)
-{
-  bmUiLabel(ui, right - cellsOf(t), row, t);
-}
-
-static void drawBox(BmGame *g)
-{
-  Skate *s = &s_skate;
-  BmUi *ui = &g->ui;
-  char t[16];
-  if (s->phase == BM_SKATE_READY)
-  {
-    bmUiFrame(ui, BOX_COL, 14, BOX_W, 3);
-    bmUiLabel(ui, BOX_COL + 2, 15, text(g, TX_START));
-    if (s->best != 0)
-    {
-      bmUiFrame(ui, BOX_COL, 11, BOX_W, 3);
-      bmUiLabel(ui, BOX_COL + 2, 12, text(g, TX_BEST));
-      clockText(t, s->best);
-      labelRight(ui, BOX_COL + BOX_W - 2, 12, t);
-    }
-  }
-  else if (s->phase == BM_SKATE_DONE)
-  {
-    bmUiFrame(ui, BOX_COL, 4, BOX_W, 10);
-    bmUiLabel(ui, BOX_COL + 2, 5, text(g, TX_DONE));
-    bmUiLabel(ui, BOX_COL + 2, 7, text(g, TX_TIME));
-    clockText(t, s->clock);
-    labelRight(ui, BOX_COL + BOX_W - 2, 7, t);
-    bmUiLabel(ui, BOX_COL + 2, 8, text(g, TX_BEST));
-    clockText(t, s->best);
-    labelRight(ui, BOX_COL + BOX_W - 2, 8, t);
-    bmUiLabel(ui, BOX_COL + 2, 9, text(g, s->medal == 1 ? TX_GOLD : s->medal == 2 ? TX_SILVER : TX_BRONZE));
-    if (s->newBest) labelRight(ui, BOX_COL + BOX_W - 2, 9, text(g, TX_NEW));
-    bmUiLabel(ui, BOX_COL + 2, 11, text(g, TX_AGAIN));
-  }
-}
-
-static void hud(BmGame *g)
-{
-  Skate *s = &s_skate;
-  BmUi *ui = &g->ui;
-  if (!ui->ready) return;
-  bool whole = g->hudDirty;   // (the layer was cleared: game.c draws its HUD whole after this)
-  bool showBox = s->phase == BM_SKATE_READY || (s->phase == BM_SKATE_DONE && s->timer >= RESULT_DELAY);
-  if (whole || s->shownPhase != s->phase || showBox != s->shownBox)
-  {
-    // A box of another phase goes.
-    if (!whole) bmUiClearRect(ui, BOX_COL, 4, BOX_W, 13);
-    if (showBox) drawBox(g);
-    s->shownBox = showBox;
-    s->shownPhase = s->phase;
-    s->shownStep = 0xFF;   // (none on screen: cleared with the box)
-    s->shownGates = 0xFF;
-    s->shownTenths = -1;
-    whole = true;
-  }
-  // The countdown in the middle: 3, 2, 1, Go! (Go! stays a moment into the run.)
-  uint8_t step = s->phase == BM_SKATE_COUNTDOWN ? (uint8_t)(s->timer / COUNT_STEP)
-               : s->phase == BM_SKATE_RUN && s->clock < COUNT_STEP ? 3 : 0xFE;
-  if (step != s->shownStep)
-  {
-    if (s->shownStep <= 3) bmUiClearRect(ui, 10, 7, 10, 3);
-    if (step <= 3)
-    {
-      bmUiFrame(ui, 10, 7, 10, 3);
-      char t[2] = { (char)('3' - step), 0 };
-      const char *say = step < 3 ? t : text(g, TX_GO);
-      bmUiLabel(ui, 15 - (cellsOf(say) + 1) / 2, 8, say);
-    }
-    s->shownStep = step;
-  }
-  // The gates passed and the clock, top right.
-  if (whole)
-  {
-    bmUiFrame(ui, HUD_COL, 0, 30 - HUD_COL, 4);
-    bmUiLabel(ui, HUD_COL + 1, 1, text(g, TX_GATES));
-    bmUiLabel(ui, HUD_COL + 1, 2, text(g, TX_TIME));
-  }
-  if (s->next != s->shownGates)
-  {
-    char t[8];
-    int k = 0;
-    if (s->next >= 10) t[k++] = (char)('0' + s->next / 10);
-    t[k++] = (char)('0' + s->next % 10);
-    t[k++] = '/';
-    if (s->gateCount >= 10) t[k++] = (char)('0' + s->gateCount / 10);
-    t[k++] = (char)('0' + s->gateCount % 10);
-    t[k] = 0;
-    bmUiLabel(ui, 25, 1, "    ");
-    labelRight(ui, 29, 1, t);
-    s->shownGates = s->next;
-  }
-  int32_t tenths = (int32_t)(s->clock / 6);
-  if (tenths != s->shownTenths)
-  {
-    char t[16];
-    clockText(t, s->clock);
-    bmUiLabel(ui, 24, 2, "     ");
-    labelRight(ui, 29, 2, t);
-    s->shownTenths = tenths;
-  }
-  bmUiShow(ui, true);
 }
 
 // --- Each frame -------------------------------------------------------------------------------
@@ -689,54 +452,16 @@ bool bmSkateFrame(BmGame *g, uint16_t keys, uint16_t pressed)
   g->hudHidden = true;   // (the debug overlay, hidden again, gives it back)
   // A menu closed (the layer cleared), a state loaded: the tiles and colours may be another's.
   if (g->hudDirty) loadGraphics(g);
-  if (s->timer < 0xFFFF) s->timer++;
-  switch (s->phase)
+  switch (s->mode)
   {
-  case BM_SKATE_READY:
-    if (pressed & BM_KEY_A)
-    {
-      s->phase = BM_SKATE_COUNTDOWN;
-      s->timer = 0;
-      bmSoundPlayEffect(&g->sound, "hook");
-    }
-    else if (pressed & BM_KEY_B) leave(g);
-    break;
-  case BM_SKATE_COUNTDOWN:
-    if (s->timer % COUNT_STEP == 0 && s->timer < 3 * COUNT_STEP) bmSoundPlayEffect(&g->sound, "hook");
-    if (s->timer >= 3 * COUNT_STEP)
-    {
-      s->phase = BM_SKATE_RUN;
-      s->timer = 0;
-      bmSoundPlayEffect(&g->sound, "pickup");
-    }
-    break;
-  case BM_SKATE_RUN:
-    s->clock++;
-    // Select starts again (the clock too).
-    if (pressed & BM_KEY_SELECT)
-    {
-      toStart(g);
-      break;
-    }
+  case BM_SKATE_ON:
     skate(g, keys, pressed, true);
-    if (s->phase == BM_SKATE_DONE) finish(g);
     break;
-  case BM_SKATE_DONE:
-    // Gliding out, braking; the result after a moment.
+  case BM_SKATE_GLIDE:
+    // Gliding out, braking.
     skate(g, BM_KEY_B, 0, false);
     s->vu -= s->vu / 16;
     s->vv -= s->vv / 16;
-    if (s->timer >= RESULT_DELAY)
-    {
-      if (pressed & BM_KEY_A)
-      {
-        toStart(g);
-        s->phase = BM_SKATE_COUNTDOWN;
-        s->timer = 0;
-        bmSoundPlayEffect(&g->sound, "hook");
-      }
-      else if (pressed & BM_KEY_B) leave(g);
-    }
     break;
   default:
     break;
@@ -751,8 +476,18 @@ bool bmSkateFrame(BmGame *g, uint16_t keys, uint16_t pressed)
     s->sprayVY[i] = (int16_t)(s->sprayVY[i] + 24);
     if (++s->sprayAge[i] > 16) s->sprayAge[i] = 0;
   }
-  hud(g);
   return true;
+}
+
+int32_t bmSkateCall(BmGame *g, uint32_t api, const int32_t *args)
+{
+  Skate *s = &s_skate;
+  if (!bind(g)) return 0;
+  if (api == BM_SCRIPT_API_skate_gates) return args[0] != 0 ? s->gateCount : s->next;
+  if (args[0] == BM_SKATE_START) toStart(g);
+  else if (args[0] >= BM_SKATE_ON && args[0] <= BM_SKATE_STAND) s->mode = (uint8_t)args[0];
+  if (s->mode == BM_SKATE_STAND) s->vu = s->vv = 0;
+  return 0;
 }
 
 // --- Sprites ----------------------------------------------------------------------------------
@@ -779,7 +514,7 @@ uint8_t bmSkateDraw(BmGame *g, uint8_t first, uint8_t max, bool front)
   if (front)
   {
     // The marker over the next gate, bobbing; at the screen's edge while the gate is not on it.
-    if (s->phase >= BM_SKATE_READY && s->phase <= BM_SKATE_RUN && s->next < s->gateCount && n < max)
+    if (s->mode <= BM_SKATE_ON && s->next < s->gateCount && n < max)
     {
       const SkateGate *t = &s->gates[s->next];
       int32_t x = s->ox + ((t->u - t->v) >> 8) - 4 - camX, y = s->oy + ((t->u + t->v) >> 9) - 34 - camY;
@@ -823,13 +558,10 @@ void bmSkateStatus(const BmGame *g, BmSkateStatus *out)
   const Skate *s = &s_skate;
   memset(out, 0, sizeof(*out));
   if (!s->on || s->pPackData != g->pPack->pData || s->room != g->roomIndex) return;
-  out->phase = s->phase;
+  out->on = true;
+  out->mode = s->mode;
   out->gates = s->next;
   out->gateCount = s->gateCount;
-  out->medal = s->medal;
-  out->newBest = s->newBest;
-  out->frames = s->clock;
-  out->best = s->best;
   out->u = s->u >> 8;
   out->v = s->v >> 8;
   int32_t a = s->vu < 0 ? -s->vu : s->vu, b = s->vv < 0 ? -s->vv : s->vv;

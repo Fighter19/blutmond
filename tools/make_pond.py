@@ -9,7 +9,8 @@ bank of snow: at the back its inner side faces the viewer, at the front only its
 All of it is one background layer: a foreground layer (to have the skater pass behind the
 front bank) would cover the UI layer's boxes, which share its priority and lose to it.
 
-What the engine needs is in the objects: the rink (`SkateRink`, a point at the diamond's top
+What the engine needs is in the objects (the game on the ice is the room's attachment, `Rink`:
+rink.ms): the rink (`SkateRink`, a point at the diamond's top
 corner, its side `size` in floor pixels), the gates in the order they are to be passed
 (`SkateGate`: the middle of the gate, `along` the way the line between its two flags runs,
 `width` half its width) and the rocks on the ice (`SkateRock`: the middle of the rock's foot,
@@ -287,7 +288,7 @@ def write(out, tiles, maps):
     })
     mp = ET.SubElement(m, "properties")
     for k, v in (("music", "ice_waltz"), ("room_id", "frozen_pond"), ("title", "The frozen pond"),
-                 ("backdrop", "#1c2438")):
+                 ("backdrop", "#1c2438"), ("attach", "Rink")):
         rooms.prop(mp, k, v)
     ts = ET.SubElement(m, "tileset", {"firstgid": "1", "name": "frozen_pond_tiles", "tilewidth": str(T),
                                       "tileheight": str(T), "tilecount": str(len(tiles)), "columns": str(cols)})
@@ -305,15 +306,8 @@ def write(out, tiles, maps):
         ET.SubElement(layer, "data", {"encoding": "csv"}).text = rooms.csv(data)
     og = ET.SubElement(m, "objectgroup", {"id": "4", "name": "objects"})
     rooms.prop(ET.SubElement(og, "properties"), "role", "objects")
-    rink = [("size", S), ("gold", 20), ("silver", 28), ("flag", "PondSkated"),
-            # Where the player goes when they leave (B on the result or before the start): the
-            # riverside of Mitsuki's search, standing on its path.
-            ("exit_room", "riverside"), ("exit_x", 240), ("exit_y", 128),
-            # What the minigame says (translated: lang/*.bmlang).
-            ("text_gates", "Gates"), ("text_time", "Time"), ("text_best", "Best"),
-            ("text_start", "A: start  B: leave"), ("text_again", "A: again  B: leave"),
-            ("text_done", "Finished!"), ("text_new", "A new best!"), ("text_go", "Go!"),
-            ("text_gold", "Gold"), ("text_silver", "Silver"), ("text_bronze", "Bronze")]
+    # (The game on it, the start, the clock, the medals, leaving: the room's attachment Rink, rink.ms.)
+    rink = [("size", S)]
     objects = [("PlayerStart", "start", START[0], START[1], True, [("facing", "right")]),
                ("SkateRink", "rink", OX, OY, True, rink)]
     for i, ((x, y), along, width) in enumerate(GATES):

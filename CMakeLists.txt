@@ -110,6 +110,7 @@ set(BM_TEST_LEVEL_CART_ROOMS ${BM_TEST_LEVEL_ROOMS})
 # GBA and the PC leave it out: with its room, strings and song in it the boss test's menu frame
 # on the GBA takes a frame longer (it is at the edge), though none of its code runs there.
 list(APPEND BM_TEST_LEVEL_CART_ROOMS ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/frozen_pond.tmx
+  ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/rink.ms
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/ice_waltz.bmsong
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/de.bmlang ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/fr.bmlang)
 if(BM_LIGHT_EXPERIMENTAL)

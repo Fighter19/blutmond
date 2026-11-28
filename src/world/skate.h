@@ -12,44 +12,39 @@
 // along the diamond's sides) and pushes on while the skater faces about that way, A kicks off
 // (a burst of speed and a little hop), B brakes; turning takes time, and the ice keeps most of
 // the speed. The rink's edge, its rocks (`SkateRock`) and the gates' flags bounce the skater
-// off. The goal: through the gates (`SkateGate`) in their `order`, against the clock. Before
-// the start the player chooses to start (A, a countdown) or to leave (B); at the end the time,
-// the best time (kept in the save game) and a medal are shown, and A skates again, B leaves
-// (a teleport to the rink's `exit_room` at `exit_x`, `exit_y`). Finishing turns on the story
-// flag the rink's `flag` names.
+// off; the gates (`SkateGate`) are passed in their `order`.
 //
-// What the minigame holds (where the skater is, the gates passed, the clock) is not part of
-// the game state: a loaded state or a room entered again starts at the start. Only the best
-// time is kept (in the save game, as a `save` variable is). The cartridge game and the PC have
-// it; the multiboot images do not (src/hal/gba/skate_off.c: no room of theirs has a rink).
+// This is the engine's part: the skater, the ice, the gates and what is drawn of them. The
+// game on it (the start, the countdown, the clock, the result, leaving) is a script, the room's
+// attachment (assets/mitsuki/pond/rink.ms), which says what the skater does (skate_mode) and
+// asks how many gates were passed (skate_gates).
+//
+// Where the skater is is not part of the game state: a loaded state or a room entered again
+// starts at the start. The cartridge game and the PC have it; the multiboot images do not
+// (src/hal/gba/skate_off.c: no room of theirs has a rink).
 
 #include "shared.h"
 
 struct BmGame;
 
-/// The minigame's phases.
-typedef enum BmSkatePhase {
-  BM_SKATE_OFF = 0,      // not in a rink
-  BM_SKATE_READY,        // at the start: A starts, B leaves
-  BM_SKATE_COUNTDOWN,    // 3, 2, 1, go
-  BM_SKATE_RUN,          // the clock runs
-  BM_SKATE_DONE,         // through the last gate: the result
-  BM_SKATE_LEAVING,      // teleported out
-} BmSkatePhase;
+/// What the skater does (skate_mode).
+typedef enum BmSkateMode {
+  BM_SKATE_START = 0,    // back at the start, standing
+  BM_SKATE_ON,           // skating: steered, the gates count
+  BM_SKATE_GLIDE,        // gliding out, slowing, not steered
+  BM_SKATE_STAND,        // standing where they are
+} BmSkateMode;
 
 /// What a test (or an overlay) can see of it.
 typedef struct BmSkateStatus
 {
-  uint8_t phase;          // BmSkatePhase
+  bool on;                // the player is on a rink
+  uint8_t mode;           // BmSkateMode
   uint8_t gates, gateCount;   // passed, in all
-  uint8_t medal;          // at the end: 1 gold, 2 silver, 3 bronze
-  bool newBest;
-  uint32_t frames;        // the clock (60 a second)
-  uint32_t best;          // the best time in frames, 0 none yet
   int32_t u, v;           // where the skater is on the rink (floor pixels)
   int32_t speed;          // fix (24.8), floor pixels a frame
   uint8_t heading;        // the way the skater faces: 0 along u, 64 along v (256 a turn)
-  uint16_t bumps;         // how often the skater bounced off something this run
+  uint16_t bumps;         // how often the skater bounced off something since the start
 } BmSkateStatus;
 
 // The engine calls the functions below only while BmGame's `skating` is set: on a rink, or a
@@ -61,8 +56,8 @@ typedef struct BmSkateStatus
 // words less of the scripts verified in it (actors.h).
 
 /// One frame of the minigame, in place of the player's body step (grapple.c): false if the
-/// player is not in a rink. It moves the player, keeps them busy (the lock: no attacks, no commands)
-/// and draws its part of the UI layer.
+/// player is not in a rink. It moves the player and keeps them busy (the lock: no attacks, no
+/// commands).
 bool bmSkateFrame(struct BmGame *pGame, uint16_t keys, uint16_t pressed);
 
 /// The gates' flags, the marker over the next gate and the ice sprayed by the skates: those in
@@ -70,5 +65,9 @@ bool bmSkateFrame(struct BmGame *pGame, uint16_t keys, uint16_t pressed);
 /// the OAM entries used from `firstOam`.
 uint8_t bmSkateDraw(struct BmGame *pGame, uint8_t firstOam, uint8_t maxOam, bool front);
 
-/// What the minigame shows now (phase BM_SKATE_OFF outside a rink).
+/// skate_mode(mode), skate_gates(all) (script_api.h): from story.c, which the multiboot images
+/// leave out.
+int32_t bmSkateCall(struct BmGame *pGame, uint32_t api, const int32_t *args);
+
+/// What the minigame shows now (`on` false outside a rink).
 void bmSkateStatus(const struct BmGame *pGame, BmSkateStatus *pStatus);
