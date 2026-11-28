@@ -637,6 +637,8 @@ static int writePpm(const char *path, const uint16_t *pixels)
 // --- Window mode ---------------------------------------------------------------------------
 
 static const char *s_savePath;
+// Only the window keeps a save file (a run without one, for tests, starts afresh each time).
+#  ifdef BM_GAME_WINDOW
 static uint8_t s_saveWritten[BM_HAL_SAVE_SIZE];
 
 static void defaultSavePath(void)
@@ -676,6 +678,7 @@ static void writeSaveFile(void)
   fclose(f);
   memcpy(s_saveWritten, bmHalHostSaveMemory(), BM_HAL_SAVE_SIZE);
 }
+#  endif
 
 #  ifdef __EMSCRIPTEN__
 // Run from the editor in the browser (web_editor.h): the pack the game plays came from the
