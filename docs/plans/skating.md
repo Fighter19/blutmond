@@ -48,7 +48,17 @@ test); what is open is how the story leads there (§4).
   and the result. Its texts are string literals, translated by the pond's `lang/*.bmlang`
   (German, French). `ui_cleared()` tells it when a menu closed or the room was entered and
   the layer is to be drawn again; the numbers are drawn each frame (a few cells).
-- **Drawn by the engine, no new sprite**: the flags, the marker, a fleck of ice and the
+- **Who skates: Mitsuki**, the pond being hers (her story's snowy outskirts). While on the
+  rink the engine draws the character's skating sprite in place of the walking figure
+  (`<character>_skate`: `mitsuki_skate`, assets/mitsuki/pond, rendered from her 3D model by
+  skater.py: her model with blades under her boots, from the rink's angle, 30 degrees down).
+  By the skater's heading, 8 ways: s, se, e, ne, n drawn, sw, w, nw those mirrored (a heading
+  h is a camera yaw of 45 + h * 360 / 256 degrees); by what she does: gliding, pushing off (a
+  stride: right foot, glide, left foot, glide), the hop of a kick, braking (also while she
+  glides out after the last gate). 25 frames, 210 tiles: with her held walking figure (about
+  620) it fits sprite memory. A character without such a sprite (the hero) skates as his
+  walking figure, as before. tests/test_skate.c (testMitsukiSkates) plays it as her.
+- **The rest drawn by the engine, no sprite**: the flags, the marker, a fleck of ice and the
   skater's shadow are 12 tiles of sprite memory after the built-in graphics (game.c:
   BUILTIN_TILES 13 to 25), in colours 3 to 13 of the built-in palette bank 15, drawn from
   strings in skate.c. Those in front of the skater (lower on screen) are drawn with the snow

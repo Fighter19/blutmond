@@ -8,6 +8,7 @@
 #include "commands.h"
 #include "effects.h"
 #include "light.h"
+#include "skate.h"
 #include "text.h"
 
 #include "hal.h"
@@ -846,7 +847,12 @@ static void updateSprites(BmGame *g)
   }
   // Objects held in front of the player (draw_in_front), then the player.
   next = (uint8_t)(next + bmActorsDraw(g, next, (uint8_t)(BM_GAME_MAX_OAM - next), true));
-  if (g->playerSheet >= 0)
+  uint8_t skater = 0;
+  if (g->skating && bmSkateDrawSkater(g, next, 8, &skater))
+  {
+    next = (uint8_t)(next + skater);   // on a rink: the skater's own sprite (skate.h)
+  }
+  else if (g->playerSheet >= 0)
   {
     const BmSpriteSheet *s = &g->sheets[g->playerSheet];
     // Upside down with gravity flipped: the feet at the top of the body's box.

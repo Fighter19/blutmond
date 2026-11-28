@@ -65,6 +65,13 @@ bool bmSkateFrame(struct BmGame *pGame, uint16_t keys, uint16_t pressed);
 /// the OAM entries used from `firstOam`.
 uint8_t bmSkateDraw(struct BmGame *pGame, uint8_t firstOam, uint8_t maxOam, bool front);
 
+/// The skater in place of the player's figure (game.c, where the player is drawn): the
+/// character's skating sprite ("<name>_skate": Mitsuki's, assets/mitsuki/pond/skater.py) by the
+/// skater's heading (8 ways, 3 of them mirrored) and what they do (gliding, pushing off, the
+/// hop of a kick, braking). False if the player is not on a rink or the character has no such
+/// sprite: the figure is drawn as anywhere. `*pUsed`: the OAM entries used from `firstOam`.
+bool bmSkateDrawSkater(struct BmGame *pGame, uint8_t firstOam, uint8_t maxOam, uint8_t *pUsed);
+
 /// skate_mode(mode), skate_gates(all) (script_api.h): from story.c, which the multiboot images
 /// leave out.
 int32_t bmSkateCall(struct BmGame *pGame, uint32_t api, const int32_t *args);

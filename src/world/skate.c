@@ -79,7 +79,14 @@ typedef struct Skate
   uint8_t next;           // gates passed
   uint8_t kick, hop;
   bool pushing;
+  bool braking;
   uint16_t bumps;
+  // The skater's own sprite (the character's, "<name>_skate": Mitsuki's, from her 3D model),
+  // found as the room is entered and a menu closes (the character may be another); -1: none,
+  // the player's figure is drawn. Its animations by pose and direction drawn (SKATER_*).
+  int8_t sheet;
+  int8_t anims[4][5];
+  uint16_t sheetFor;      // the figure it was found for (string id; 0xFFFF: none)
   // Ice sprayed by the skates (seen only): where (room pixels, fix), how fast, age (0: none).
   int32_t sprayX[MAX_SPRAY], sprayY[MAX_SPRAY];
   int16_t sprayVX[MAX_SPRAY], sprayVY[MAX_SPRAY];
@@ -183,6 +190,8 @@ static void gateLine(const char *along, int16_t *pDu, int16_t *pDv)
 }
 
 static void toStart(BmGame *g);
+static void findSkater(BmGame *g);
+static bool bind(BmGame *g);
 
 static void enter(BmGame *g)
 {
@@ -245,6 +254,7 @@ static void enter(BmGame *g)
   // Facing the first gate.
   s->startHeading = s->gateCount != 0 ? bmAngleOf(s->gates[0].u - s->startU, s->gates[0].v - s->startV) : 0;
   loadGraphics(g);
+  findSkater(g);
   toStart(g);
 }
 
@@ -279,6 +289,7 @@ static void toStart(BmGame *g)
   s->kick = s->hop = 0;
   s->pushing = false;
   s->bumps = 0;
+  s->braking = false;
   placePlayer(g);
 }
 
@@ -380,6 +391,7 @@ static void skate(BmGame *g, uint16_t keys, uint16_t pressed, bool steering)
   if (s->hop == 0) across -= across / (want >= 0 ? 8 : 24);
   along -= along / 256 + (along > 0) - (along < 0);
   if (along > TOP_SPEED) along -= (along - TOP_SPEED) / 16;
+  s->braking = brake && speed > 32;
   if (brake)
   {
     along -= along / 10;
@@ -432,6 +444,64 @@ static void skate(BmGame *g, uint16_t keys, uint16_t pressed, bool steering)
 // another one is the player's, or when its objects were read again (a state loaded, a game
 // started there again): enter() tags the rink's objects BM_OBJECT_SKATE (so that the engine does
 // not draw them as objects of a class without graphics), which reading them undoes.
+
+// --- The skater's sprite ------------------------------------------------------------------------
+
+// Its animations: pose by direction drawn (the other three directions are these mirrored).
+enum { SKATER_GLIDE, SKATER_PUSH, SKATER_HOP, SKATER_BRAKE };
+static const char *const s_poses[4] = { "glide_", "push_", "hop_", "brake_" };
+static const char *const s_ways[5] = { "s", "se", "e", "ne", "n" };
+
+// The sprite "<character>_skate" of the player's figure ("player_mitsuki": "mitsuki_skate";
+// "player": "player_skate"), with every animation; else none.
+static void findSkater(BmGame *g)
+{
+  Skate *s = &s_skate;
+  s->sheet = -1;
+  s->sheetFor = g->playerFigure.layerCount != 0 ? g->playerFigure.nameId : 0xFFFF;
+  const char *figure = g->playerFigure.layerCount != 0 ? bmPackString(g->pPack, g->playerFigure.nameId) : NULL;
+  if (figure == NULL) return;
+  if (strncmp(figure, "player_", 7) == 0) figure += 7;
+  char name[40];
+  size_t n = strlen(figure);
+  if (n + 7 > sizeof(name)) return;
+  memcpy(name, figure, n);
+  memcpy(name + n, "_skate", 7);
+  int8_t sheet = bmGameSheetFind(g, 0xFFFF, name);
+  if (sheet < 0) return;
+  for (int k = 0; k < 4; k++)
+    for (int d = 0; d < 5; d++)
+    {
+      size_t a = strlen(s_poses[k]);
+      memcpy(name, s_poses[k], a);
+      memcpy(name + a, s_ways[d], strlen(s_ways[d]) + 1);
+      int32_t anim = bmSpriteSheetAnim(&g->sheets[sheet], g->pPack, name);
+      if (anim < 0) return;   // (one missing: none of it)
+      s->anims[k][d] = (int8_t)anim;
+    }
+  s->sheet = sheet;
+}
+
+bool bmSkateDrawSkater(BmGame *g, uint8_t firstOam, uint8_t maxOam, uint8_t *pUsed)
+{
+  const Skate *s = &s_skate;
+  if (!bind(g) || s->sheet < 0) return false;
+  int8_t bank = bmGameSheetBank(g, s->sheet, 0);
+  *pUsed = 0;
+  if (bank < 0) return true;   // (not in sprite memory: none, rather than the walking figure)
+  // The heading's eighth: s (toward the viewer) is a heading of 32; the others drawn are se 0,
+  // e 224, ne 192, n 160; sw, w and nw mirrored.
+  static const uint8_t way[8] = { 1, 0, 1, 2, 3, 4, 3, 2 };
+  uint8_t eighth = (uint8_t)(((s->heading + 16) & 255) >> 5);
+  bool flip = eighth >= 2 && eighth <= 4;
+  int pose = s->hop != 0 ? SKATER_HOP : s->braking ? SKATER_BRAKE : s->pushing ? SKATER_PUSH : SKATER_GLIDE;
+  const BmSpriteSheet *sheet = &g->sheets[s->sheet];
+  uint16_t frame = bmAnimFrameAt(sheet, (uint8_t)s->anims[pose][way[eighth]], g->frame);
+  *pUsed = bmSpriteSheetDrawFlipped(sheet, frame, BM_FIX_INT(g->player.x) - g->room.cameraX, BM_FIX_INT(g->player.y) - g->room.cameraY,
+                                    flip, false, 1, (uint8_t)bank, firstOam, maxOam);
+  return true;
+}
+
 static bool bind(BmGame *g)
 {
   Skate *s = &s_skate;
@@ -450,8 +520,14 @@ bool bmSkateFrame(BmGame *g, uint16_t keys, uint16_t pressed)
   // do a weapon's commands meanwhile.
   if (g->lockTimer < 2) g->lockTimer = 2;
   g->hudHidden = true;   // (the debug overlay, hidden again, gives it back)
-  // A menu closed (the layer cleared), a state loaded: the tiles and colours may be another's.
-  if (g->hudDirty) loadGraphics(g);
+  // A menu closed (the layer cleared), a state loaded, another character (set_character: the
+  // built-in colours loaded again): the tiles and colours may be another's; the character's
+  // skating sprite, if it has one.
+  if (g->hudDirty || s->sheetFor != (g->playerFigure.layerCount != 0 ? g->playerFigure.nameId : 0xFFFF))
+  {
+    loadGraphics(g);
+    findSkater(g);
+  }
   switch (s->mode)
   {
   case BM_SKATE_ON:
@@ -462,6 +538,7 @@ bool bmSkateFrame(BmGame *g, uint16_t keys, uint16_t pressed)
     skate(g, BM_KEY_B, 0, false);
     s->vu -= s->vu / 16;
     s->vv -= s->vv / 16;
+    s->braking = (s->vu < 0 ? -s->vu : s->vu) + (s->vv < 0 ? -s->vv : s->vv) > 48;   // (seen stopping)
     break;
   default:
     break;

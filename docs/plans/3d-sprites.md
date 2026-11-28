@@ -332,6 +332,18 @@ How it fits:
 - **Hits**: a hit holds while the animation it was armed in plays (hits.h), so each is armed
   right after its animation starts (the jump, the block rising).
 
+### Skating (`assets/mitsuki/pond`)
+
+The frozen pond's minigame is seen isometrically, so the skater is drawn from above in the
+directions she skates: `skater.py` builds her model (`mitsuki.model()`, the same parts and
+materials as her sprite; `mitsuki.py`'s `build()` is that and her poses) with blades under her
+boots, and poses it for each frame with the camera of its own (`pose(view=(yaw, 30))`): five
+poses (glide, push off right, push off left, the hop of a kick, braking) in five directions
+(s, se, e, ne, n; the engine mirrors those for sw, w, nw). Her root is lowered by what her bent
+legs take (followed down from the hips) so the lower blade stands on the ground. 25 frames in
+15 colours, 210 tiles (`mitsuki_skate`); skate.c draws it in place of her figure on the rink
+([skating.md](skating.md)).
+
 ## 4. Open
 
 - **More colour slots for the light**: with 15 colours a lit sprite has no slot left to split

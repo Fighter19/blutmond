@@ -29,3 +29,12 @@ uint8_t bmSkateDraw(struct BmGame *pGame, uint8_t firstOam, uint8_t maxOam, bool
   (void)front;
   return 0;
 }
+
+bool bmSkateDrawSkater(struct BmGame *pGame, uint8_t firstOam, uint8_t maxOam, uint8_t *pUsed)
+{
+  (void)pGame;
+  (void)firstOam;
+  (void)maxOam;
+  (void)pUsed;
+  return false;
+}

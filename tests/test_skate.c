@@ -7,6 +7,7 @@
 #include "game.h"
 #include "hal_host.h"
 #include "physical_device.h"
+#include "ppu.h"
 #include "skate.h"
 #include "test.h"
 #include "video.h"
@@ -314,6 +315,91 @@ static void testARunToTheEnd(void)
   TEST_ASSERT(status().phase == PH_READY && status().best == time);
 }
 
+// --- Who skates ----------------------------------------------------------------------------------
+
+static uint16_t stringId(const char *text)
+{
+  for (uint32_t id = 0; id < 0xFFFF; id++)
+  {
+    const char *s = bmPackString(&s_pack, (uint16_t)id);
+    if (s == NULL) break;
+    if (strcmp(s, text) == 0) return (uint16_t)id;
+  }
+  return 0xFFFF;
+}
+
+// The hardware sprites drawn from the sheet `name`'s tiles: how many, how many mirrored, and the
+// first one's tile (which picture it is).
+static int piecesOf(const char *name, int *pMirrored, int *pTile)
+{
+  int8_t k = bmGameSheetFind(&s_game, 0xFFFF, name);
+  const BmPpuState *ppu = bmHalHostGetPpu();
+  int n = 0;
+  *pMirrored = 0;
+  *pTile = -1;
+  for (int i = 0; k >= 0 && s_game.sheetTile[k] != BM_GAME_NO_TILES && i < 128; i++)
+  {
+    uint16_t a0 = ppu->oam[i * 4], a1 = ppu->oam[i * 4 + 1], tile = ppu->oam[i * 4 + 2] & 0x3FF;
+    if ((a0 & 0x300) == 0x200 || tile < s_game.sheetTile[k] || tile >= s_game.sheetTile[k] + s_game.sheets[k].tileCount) continue;
+    if (*pTile < 0) *pTile = tile;
+    n++;
+    *pMirrored += (a1 & 0x1000) != 0;
+  }
+  return n;
+}
+
+// Mitsuki skates as herself: her skating sprite (assets/mitsuki/pond/skater.py, from her 3D
+// model) in place of her walking figure, turned the way she skates (going left: the sprite
+// drawn to the right mirrored), pushing off, gliding, braking and hopping each a picture of its
+// own. A character without a skating sprite (the hero) skates as his figure.
+static void testMitsukiSkates(void)
+{
+  startOnThePond();
+  frames(1, 0);
+  TEST_ASSERT(bmGameSetCharacter(&s_game, stringId("player_mitsuki")));
+  frames(2, 0);
+  int mirrored, tile, legsMirrored, legsTile;
+  TEST_ASSERT(piecesOf("mitsuki_skate", &mirrored, &tile) >= 1);
+  TEST_ASSERT(piecesOf("mitsuki_legs", &legsMirrored, &legsTile) == 0);   // (not her walking figure)
+  int standing = tile;
+  startRun();
+  // Left along the screen (heading 96: mirrored), pushing off: a stride (right foot, glide, left
+  // foot, glide: three pictures in 40 frames).
+  frames(30, BM_KEY_LEFT);
+  int n = piecesOf("mitsuki_skate", &mirrored, &tile);
+  TEST_ASSERT(n >= 1 && mirrored == n);
+  int stride[3] = { tile, -1, -1 }, seen = 1;
+  for (int i = 0; i < 40; i++)
+  {
+    frames(1, BM_KEY_LEFT);
+    piecesOf("mitsuki_skate", &mirrored, &tile);
+    if (seen < 3 && tile != stride[0] && tile != stride[1]) stride[seen++] = tile;
+  }
+  TEST_ASSERT(seen == 3);
+  // Right: not mirrored.
+  for (int i = 0; i < 60 && status().heading != 224; i++) frames(1, BM_KEY_RIGHT);
+  frames(10, BM_KEY_RIGHT);
+  n = piecesOf("mitsuki_skate", &mirrored, &tile);
+  TEST_ASSERT(status().heading == 224 && n >= 1 && mirrored == 0);
+  // Gliding (let go), braking (B) and a kick's hop: each its own picture.
+  frames(2, 0);
+  piecesOf("mitsuki_skate", &mirrored, &tile);
+  int gliding = tile;
+  frames(2, BM_KEY_B);
+  piecesOf("mitsuki_skate", &mirrored, &tile);
+  int braking = tile;
+  for (int i = 0; i < 40 && status().speed > 20; i++) frames(1, BM_KEY_B);
+  frames(1, BM_KEY_A);
+  frames(2, 0);
+  piecesOf("mitsuki_skate", &mirrored, &tile);
+  int hopping = tile;
+  TEST_ASSERT(gliding != braking && gliding != hopping && braking != hopping && standing != braking);
+  // The hero has no skating sprite: his figure.
+  TEST_ASSERT(bmGameSetCharacter(&s_game, stringId("player")));
+  frames(2, 0);
+  TEST_ASSERT(piecesOf("mitsuki_skate", &mirrored, &tile) == 0 && piecesOf("player_legs", &legsMirrored, &legsTile) >= 1);
+}
+
 int main(int argc, char **argv)
 {
   if (argc < 2)
@@ -327,6 +413,7 @@ int main(int argc, char **argv)
   RUN_TEST(testTheSkates);
   RUN_TEST(testBouncing);
   RUN_TEST(testARunToTheEnd);
+  RUN_TEST(testMitsukiSkates);
   free(s_data);
   return TEST_RESULT();
 }

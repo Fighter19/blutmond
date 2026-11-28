@@ -28,7 +28,22 @@ SIDES = (('R', -1), ('L', 1))     # her right is the near side (-y)
 
 
 def build(Rig):
-    r = Rig('mitsuki')
+    r = model(Rig)
+    ps = poses()
+    if not getattr(r, 'is_stand', False):
+        bench(r, ps)
+    for p in ps:
+        r.pose(**p)
+    r.portrait(0, (0.9, 0, 23.6), 3.3, yaw=58.0, pitch=4.0, show=('far_eye',))
+    # Wearing the chain mail (assets/test_room/data/armour.bmdata): the coat in steel.
+    r.palette('steel', [(COAT[0], (64, 70, 86)), (COAT[1], (110, 118, 138)), (COAT[2], (164, 172, 190))])
+    return r
+
+
+def model(Rig, name='mitsuki'):
+    """Her model: the rig, the parts, the materials (no poses). Her skating sprite takes it too
+    (assets/mitsuki/pond/skater.py)."""
+    r = Rig(name)
     r.view = {'yaw': 22.0, 'pitch': 8.0, 'light': (-0.3, 0.75, 0.6), 'supersample': 8}
     r.outline = OUT
     r.inner_lines = 3.0
@@ -159,14 +174,6 @@ def build(Rig):
     r.box('hand_R', 'phone', (0.6, -3.4, 11.8), (1.0, 0.7, 3.6), group='phone_hand')
     r.box('hand_R', 'screen', (0.6, -3.8, 11.8), (0.7, 0.2, 3.0), group='phone_hand')
 
-    ps = poses()
-    if not getattr(r, 'is_stand', False):
-        bench(r, ps)
-    for p in ps:
-        r.pose(**p)
-    r.portrait(0, (0.9, 0, 23.6), 3.3, yaw=58.0, pitch=4.0, show=('far_eye',))
-    # Wearing the chain mail (assets/test_room/data/armour.bmdata): the coat in steel.
-    r.palette('steel', [(COAT[0], (64, 70, 86)), (COAT[1], (110, 118, 138)), (COAT[2], (164, 172, 190))])
     return r
 
 
