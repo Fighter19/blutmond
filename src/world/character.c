@@ -27,9 +27,7 @@ bool bmGameHasCharacter(const BmGame *g, uint16_t name)
   // Every sprite of it in the pack (not left out of it: an absent asset).
   for (uint8_t i = 0; i < f.layerCount; i++)
   {
-    bool have = f.layers[i].sprite == 0xFFFF;
-    for (uint8_t k = 0; k < g->sheetCount && !have; k++) have = g->sheets[k].nameId == f.layers[i].sprite;
-    if (!have) return false;
+    if (f.layers[i].sprite != 0xFFFF && !bmGameSpriteInPack(g, f.layers[i].sprite)) return false;
   }
   return true;
 }

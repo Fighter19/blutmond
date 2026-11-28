@@ -2338,6 +2338,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
   std::map<std::string, std::pair<int, int>> spriteMemory;   // name: tiles, palettes (the room report)
   std::map<std::string, std::string> classSprites;           // a script class's sprite
   std::map<std::string, std::vector<std::string>> spritePoints, spritePalettes;   // for checking figures
+  std::vector<std::pair<uint16_t, uint16_t>> spriteDirectory;   // each sprite's name (string id) and chunk
   for (const std::string &path : options.sprites)
   {
     try
@@ -2362,17 +2363,27 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       spriteMemory[s.name] = {int(cooked.tiles.size()), int(paletteNames.size())};
       spritePoints[s.name] = cooked.pointNames;
       spritePalettes[s.name] = cooked.paletteNames;
-      add(writer, BM_CHUNK_SPRT, BM_CATEGORY_ACTORS, 0, b);
+      spriteDirectory.push_back({strings.id(s.name), uint16_t(add(writer, BM_CHUNK_SPRT, BM_CATEGORY_ACTORS, 0, b))});
     }
     catch (const std::exception &e)
     {
       report.error("does-not-fit", path, e.what());
     }
   }
-  // The runtime keeps the data of 28 sprites (BM_GAME_MAX_SHEETS, src/world/game.h); more are
-  // not loaded (their objects drawn as the placeholder).
-  if (spriteMemory.size() > 28)
-    report.error("does-not-fit", "sprites", std::to_string(spriteMemory.size()) + " sprites: the runtime loads 28");
+  // The sprites' directory (pack-format.md): the runtime opens a sprite by its name when it is
+  // asked for (src/world/game.c: the sheets a room uses), without looking through the pack.
+  if (!spriteDirectory.empty())
+  {
+    Bytes d;
+    d.u16(uint32_t(spriteDirectory.size()));
+    d.u16(0);
+    for (const auto &e : spriteDirectory)
+    {
+      d.u16(e.first);
+      d.u16(e.second);
+    }
+    add(writer, BM_CHUNK_SPRD, BM_CATEGORY_ACTORS, 0, d);
+  }
   // Figures (figure_asset.h): their sprites, points and palettes must be there.
   std::set<std::string> figureNames;
   std::map<std::string, std::vector<std::string>> figureSprites;   // a figure's sprites, each once

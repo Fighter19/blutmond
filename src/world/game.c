@@ -152,23 +152,8 @@ static void bindObjectSprites(BmGame *g)
 {
   for (uint16_t i = 0; i < g->objectCount; i++)
   {
-    g->objectSheet[i] = -1;
-    for (uint8_t k = 0; k < g->sheetCount; k++)
-    {
-      const char *name = bmPackString(g->pPack, g->sheets[k].nameId);
-      const char *cls = g->objects[i].className;
-      if (name == NULL || cls == NULL) continue;
-      // The sprite named like the class, whatever the case ("Bat" uses "bat").
-      const char *a = name, *b = cls;
-      for (; *a && *b; a++, b++)
-      {
-        char x = *a, y = *b;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) break;
-      }
-      if (*a == 0 && *b == 0) g->objectSheet[i] = (int8_t)k;
-    }
+    // The sprite named like the class, whatever the case ("Bat" uses "bat").
+    g->objectSheet[i] = g->objects[i].className != NULL ? bmGameSheetFind(g, 0xFFFF, g->objects[i].className) : -1;
     // A door's panel (effects.h): the sprite its `panel` property names, and where it stands.
     const char *panel = g->objects[i].kind == BM_OBJECT_DOOR ? bmGameObjectProperty(g, &g->objects[i], "panel") : NULL;
     const char *dir = g->objects[i].kind == BM_OBJECT_DOOR ? bmGameObjectProperty(g, &g->objects[i], "direction") : NULL;
@@ -180,20 +165,111 @@ static void bindObjectSprites(BmGame *g)
       int32_t ground = bmCollisionFloor(&g->collision, o->x + o->w / 2, o->y, o->y + o->h + 32, true);
       g->objectDoorGround[i] = (int16_t)(ground != INT32_MAX ? ground : o->y + o->h);
     }
-    for (uint8_t k = 0; panel != NULL && k < g->sheetCount; k++)
+    if (panel != NULL)
     {
-      const char *name = bmPackString(g->pPack, g->sheets[k].nameId);
-      if (name != NULL && strcmp(name, panel) == 0) g->objectSheet[i] = (int8_t)k;
+      int8_t k = bmGameSheetFind(g, 0xFFFF, panel);
+      if (k >= 0) g->objectSheet[i] = k;
     }
   }
 }
 
-// The sprite sheet named by string id `name`, or -1.
+// The sprite sheet named by string id `name`, or -1 (opened if need be: the cache changes).
 static int8_t sheetNamed(const BmGame *g, uint16_t name)
 {
-  for (uint8_t s = 0; s < g->sheetCount; s++)
-    if (g->sheets[s].nameId == name) return (int8_t)s;
+  return bmGameSheetFind((BmGame *)g, name, NULL);
+}
+
+_Static_assert(BM_GAME_MAX_SHEETS <= 32, "a bit of sheetHeld per place");
+
+// The pack's sprites' directory (SPRD, pack-format.md): u16 count, u16 0, then for each sprite
+// u16 its name (string id) and u16 its chunk.
+static void findSpriteDirectory(BmGame *g)
+{
+  int32_t c = bmPackFindChunk(g->pPack, BM_CHUNK_SPRD, 0);
+  uint32_t size = 0;
+  const uint8_t *p = c >= 0 ? bmPackChunkData(g->pPack, (uint32_t)c, &size) : NULL;
+  g->pSpriteDirectory = NULL;
+  g->spriteCount = 0;
+  if (p == NULL || size < 4 || size < 4u + bmRead16(p) * 4u) return;
+  g->spriteCount = bmRead16(p);
+  g->pSpriteDirectory = p + 4;
+}
+
+// Whether the sprite named by string `nameId` is the one asked for: string `id`, else (`id`
+// 0xFFFF) `name` in any case.
+static bool spriteIs(const BmGame *g, uint16_t nameId, uint16_t id, const char *name)
+{
+  if (id != 0xFFFF) return nameId == id;
+  const char *a = bmPackString(g->pPack, nameId), *b = name;
+  if (a == NULL) return false;
+  for (; *a && *b; a++, b++)
+  {
+    char x = *a, y = *b;
+    if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+    if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+    if (x != y) return false;
+  }
+  return *a == 0 && *b == 0;
+}
+
+static uint16_t drawnAgo(const BmGame *g, uint8_t sheet);
+
+// A place for a sheet to open: a free one, else one not kept and not asked for in this room
+// (not loaded into sprite memory first, else the least recently drawn); given up (its banks
+// free). -1: none.
+static int8_t sheetPlace(BmGame *g)
+{
+  if (g->sheetCount < BM_GAME_MAX_SHEETS) return (int8_t)g->sheetCount++;
+  int8_t best = -1;
+  for (uint8_t k = 0; k < g->sheetCount; k++)
+  {
+    if ((g->sheetHeld & (1u << k)) || g->sheetAsked[k] == g->sheetEpoch) continue;
+    bool loaded = g->sheetTile[k] != BM_GAME_NO_TILES, bestLoaded = best >= 0 && g->sheetTile[best] != BM_GAME_NO_TILES;
+    if (best < 0 || (bestLoaded && !loaded) || (loaded == bestLoaded && drawnAgo(g, k) > drawnAgo(g, (uint8_t)best))) best = (int8_t)k;
+  }
+  if (best < 0) return -1;
+  // (Its tiles stay where they are until sprite memory is given out again: forgetSprites.)
+  for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+    if (g->bankSheet[b] == (uint8_t)best) g->bankSheet[b] = 0xFF;
+  return best;
+}
+
+int8_t bmGameSheetFind(BmGame *g, uint16_t nameId, const char *name)
+{
+  if (nameId == 0xFFFF && name == NULL) return -1;
+  for (uint8_t k = 0; k < g->sheetCount; k++)
+    if (spriteIs(g, g->sheets[k].nameId, nameId, name))
+    {
+      g->sheetAsked[k] = g->sheetEpoch;
+      return (int8_t)k;
+    }
+  for (uint16_t e = 0; e < g->spriteCount; e++)
+  {
+    const uint8_t *d = g->pSpriteDirectory + e * 4u;
+    if (!spriteIs(g, bmRead16(d), nameId, name)) continue;
+    BmSpriteSheet sheet;
+    if (bmSpriteSheetOpen(&sheet, g->pPack, bmRead16(d + 2)) != BM_SUCCESS || sheet.nameId != bmRead16(d)) return -1;   // (left out)
+    int8_t k = sheetPlace(g);
+    if (k < 0)
+    {
+      g->spriteMisses++;   // more sprites asked for in a room than are kept open
+      return -1;
+    }
+    g->sheets[k] = sheet;
+    g->sheetTile[k] = BM_GAME_NO_TILES;
+    g->sheetDrawn[k] = (uint16_t)(g->frame - 0x8000u);   // (not drawn yet)
+    g->sheetAsked[k] = g->sheetEpoch;
+    g->sheetHeld &= ~(1u << k);
+    return k;
+  }
   return -1;
+}
+
+bool bmGameSpriteInPack(const BmGame *g, uint16_t nameId)
+{
+  for (uint16_t e = 0; e < g->spriteCount; e++)
+    if (bmRead16(g->pSpriteDirectory + e * 4u) == nameId) return bmPackChunkData(g->pPack, bmRead16(g->pSpriteDirectory + e * 4u + 2), NULL) != NULL;
+  return false;
 }
 
 // The tiles the built-in graphics take at the start of sprite memory: the figure (8), the
@@ -268,11 +344,7 @@ static void findPlayer(BmGame *g)
   {
     g->playerFigure.layerCount = 0;
     g->playerSheetCount = 0;
-    for (uint8_t k = 0; k < g->sheetCount && g->playerSheet < 0; k++)
-    {
-      const char *name = bmPackString(g->pPack, g->sheets[k].nameId);
-      if (name != NULL && strcmp(name, "player") == 0) g->playerSheet = (int8_t)k;
-    }
+    g->playerSheet = bmGameSheetFind(g, 0xFFFF, "player");
     if (g->playerSheet >= 0)
     {
       g->playerSheets[0] = g->playerSheet;
@@ -420,11 +492,38 @@ static void loadBuiltinPalettes(void)
   bmPaletteLoadObj(14 * 16, pal, 32);
 }
 
+// The player's sheets (kept from room to room) and their tiles, first in sprite memory after
+// the built-in graphics; the room's after them.
+static void loadPlayerSprites(BmGame *g)
+{
+  for (uint8_t i = 0; i < g->playerSheetCount; i++)
+    if (g->playerSheets[i] >= 0) g->sheetHeld &= ~(1u << g->playerSheets[i]);
+  findPlayer(g);
+  g->builtinTile = 0;
+  g->tileFloor = BUILTIN_TILES;
+  for (uint8_t i = 0; i < g->playerSheetCount; i++)
+  {
+    BmSpriteSheet *s = &g->sheets[g->playerSheets[i]];
+    g->sheetHeld |= 1u << g->playerSheets[i];
+    g->sheetTile[g->playerSheets[i]] = BM_GAME_NO_TILES;
+    if ((uint32_t)g->tileFloor + s->tileCount > BM_GAME_OBJ_TILES || bmSpriteSheetLoadTiles(s, g->tileFloor) != BM_SUCCESS) continue;
+    g->sheetTile[g->playerSheets[i]] = g->tileFloor;
+    g->tileFloor = (uint16_t)(g->tileFloor + s->tileCount);
+    bmSpriteSheetLoadPalette(s, g->playerPalettes[i], i);
+  }
+  forgetSprites(g);
+}
+
 static void loadSprites(BmGame *g)
 {
-  // Once per pack: every sheet's data (what logic reads: frames, boxes, animations). What is
-  // in sprite memory is given out as rooms need it (bmGameSheetBank) and stays across rooms
-  // until a room needs more than is left (preloadSprites).
+  // A room asks again for the sheets it uses (bindObjectSprites, the objects' and so on): those
+  // of the last room no one asks for make room for others (bmGameSheetFind). What is in sprite
+  // memory is given out as rooms need it (bmGameSheetBank) and stays across rooms until a room
+  // needs more than is left (preloadSprites).
+  g->sheetEpoch++;
+  // (An effect still showing keeps its sheet.)
+  for (uint8_t i = 0; i < BM_GAME_EFFECTS; i++)
+    if (g->effectAge[i] != 0 && g->effectSheet[i] >= 0 && (uint8_t)g->effectSheet[i] < g->sheetCount) g->sheetAsked[g->effectSheet[i]] = g->sheetEpoch;
   if (g->pSpritesFrom == g->pPack->pData && g->spritesCrc == g->pPack->header.crc32)
   {
     bindObjectSprites(g);
@@ -433,38 +532,19 @@ static void loadSprites(BmGame *g)
   g->pSpritesFrom = g->pPack->pData;
   g->spritesCrc = g->pPack->header.crc32;
 
-  // The built-in graphics at the start of sprite memory, the player's sheet after them (it
-  // stays), the rest from there on as rooms need them.
+  // A new pack: none open. The built-in graphics at the start of sprite memory, the player's
+  // sheets after them (they stay), the rest from there on as rooms need them.
+  findSpriteDirectory(g);
   g->sheetCount = 0;
-  g->playerSheet = -1;
-  g->sparkSheet = -1;
-  g->debrisSheet = -1;
-  g->splashSheet = -1;
-  for (uint32_t n = 0; g->sheetCount < BM_GAME_MAX_SHEETS; n++)
-  {
-    int32_t chunk = bmSpriteSheetChunk(g->pPack, n);
-    if (chunk < 0) break;
-    BmSpriteSheet *s = &g->sheets[g->sheetCount];
-    if (bmSpriteSheetOpen(s, g->pPack, (uint32_t)chunk) != BM_SUCCESS) continue;
-    g->sheetTile[g->sheetCount] = BM_GAME_NO_TILES;
-    const char *name = bmPackString(g->pPack, s->nameId);
-    if (name != NULL && strcmp(name, "spark") == 0) g->sparkSheet = (int8_t)g->sheetCount;
-    if (name != NULL && strcmp(name, "debris") == 0) g->debrisSheet = (int8_t)g->sheetCount;
-    if (name != NULL && strcmp(name, "splash") == 0) g->splashSheet = (int8_t)g->sheetCount;
-    g->sheetCount++;
-  }
-  findPlayer(g);
-  g->builtinTile = 0;
-  g->tileFloor = BUILTIN_TILES;
-  for (uint8_t i = 0; i < g->playerSheetCount; i++)
-  {
-    BmSpriteSheet *s = &g->sheets[g->playerSheets[i]];
-    if ((uint32_t)g->tileFloor + s->tileCount > BM_GAME_OBJ_TILES || bmSpriteSheetLoadTiles(s, g->tileFloor) != BM_SUCCESS) continue;
-    g->sheetTile[g->playerSheets[i]] = g->tileFloor;
-    g->tileFloor = (uint16_t)(g->tileFloor + s->tileCount);
-    bmSpriteSheetLoadPalette(s, g->playerPalettes[i], i);
-  }
-  forgetSprites(g);
+  g->sheetHeld = 0;
+  g->playerSheetCount = 0;
+  memset(g->effectAge, 0, sizeof(g->effectAge));
+  memset(g->bankSheet, 0xFF, sizeof(g->bankSheet));
+  g->sparkSheet = bmGameSheetFind(g, 0xFFFF, "spark");
+  g->debrisSheet = bmGameSheetFind(g, 0xFFFF, "debris");
+  g->splashSheet = bmGameSheetFind(g, 0xFFFF, "splash");
+  for (int8_t k = 0; k < (int8_t)g->sheetCount; k++) g->sheetHeld |= 1u << k;
+  loadPlayerSprites(g);
   bindObjectSprites(g);
 
   uint8_t tiles[8][32];
@@ -2471,10 +2551,9 @@ void bmGameSetColorCorrection(BmGame *g, bool on)
 
 void bmGameReloadPlayer(BmGame *g)
 {
-  // The player's sheets lie first in sprite memory, the room's after them: all of it again
-  // (as for a new pack), then what the room shows.
-  g->pSpritesFrom = NULL;
-  loadSprites(g);
+  // The player's sheets lie first in sprite memory, the room's after them: all of it again,
+  // then what the room shows.
+  loadPlayerSprites(g);
   preloadSprites(g);
   bmAnimPlay(&g->playerAnim, (uint8_t)g->playerAnims[BM_PLAYER_ANIM_IDLE], true);
   reloadPalettes(g);

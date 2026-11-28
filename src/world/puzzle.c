@@ -83,12 +83,7 @@ void bmPuzzleEnterRoom(BmGame *g, bool fresh)
     for (uint8_t k = 0; k < p->gateCount; k++)
       if (open & (1u << k)) p->gateLift[k] = (uint8_t)g->objects[p->gateObject[k]].h;
   }
-  p->sheet = -1;
-  for (uint8_t s = 0; s < g->sheetCount; s++)
-  {
-    const char *name = bmPackString(g->pPack, g->sheets[s].nameId);
-    if (name != NULL && strcmp(name, "puzzle") == 0) p->sheet = (int8_t)s;
-  }
+  p->sheet = bmGameSheetFind(g, 0xFFFF, "puzzle");
   for (uint8_t a = 0; a < 4; a++)
   {
     int32_t anim = p->sheet >= 0 ? bmSpriteSheetAnim(&g->sheets[p->sheet], g->pPack, s_animNames[a]) : -1;

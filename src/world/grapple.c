@@ -100,12 +100,7 @@ void bmGrappleEnterRoom(BmGame *g, bool fresh)
   q->anchorCount = 0;
   for (uint16_t i = 0; i < g->objectCount && q->anchorCount < 8; i++)
     if (strcmp(g->objects[i].className, "GrappleAnchor") == 0) q->anchors[q->anchorCount++] = i;
-  q->sheet = -1;
-  for (uint8_t s = 0; s < g->sheetCount; s++)
-  {
-    const char *name = bmPackString(g->pPack, g->sheets[s].nameId);
-    if (name != NULL && strcmp(name, "grapple") == 0) q->sheet = (int8_t)s;
-  }
+  q->sheet = bmGameSheetFind(g, 0xFFFF, "grapple");
   for (uint8_t a = 0; a < 3; a++)
     q->anims[a] = (int8_t)(q->sheet >= 0 ? bmSpriteSheetAnim(&g->sheets[q->sheet], g->pPack, s_animNames[a]) : -1);
 }

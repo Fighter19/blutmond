@@ -2501,14 +2501,10 @@ static void testThePushBlockPuzzle(void)
 // are given out per sheet and palette. In the gatehouse a bat and a red Fast Bat use one
 // sheet and two banks (the red one holding the swapped colours); the knight's sheet is not
 // loaded there, in the guard room it is and the bats' banks are free again.
+// (Opened if it is not: the game's sheets are a cache of what is asked for.)
 static int sheetOf(const char *name)
 {
-  for (uint8_t k = 0; k < s_game.sheetCount; k++)
-  {
-    const char *n = bmPackString(&s_pack, s_game.sheets[k].nameId);
-    if (n != NULL && strcmp(n, name) == 0) return k;
-  }
-  return -1;
+  return bmGameSheetFind(&s_game, 0xFFFF, name);
 }
 
 static int banksOf(int sheet, int palette)
@@ -2844,6 +2840,37 @@ static int8_t fightSheets(void)
     if (b < worst) worst = b;
   }
   return worst;
+}
+
+// A pack's sprites are opened as they are asked for (game.c: bmGameSheetFind), in the places
+// of those the room before used: each of the pack's opens in a room of its own (more than are
+// open at once); the player's stay where they are; in one room no more open than there are
+// places (one more is a miss, counted), and what the room asked for stays.
+static void testSheetsOpenAsAsked(void)
+{
+  start();
+  frames(2, 0);
+  const int8_t player = s_game.playerSheet;
+  const uint16_t playerName = s_game.sheets[player].nameId;
+  TEST_ASSERT(player >= 0 && s_game.spriteCount > BM_GAME_MAX_SHEETS);
+  for (uint16_t e = 0; e < s_game.spriteCount; e++)
+  {
+    bmGameMovePlayer(&s_game, e % 2, 40, 40);   // (entered fresh: a room of its own)
+    uint16_t name = bmRead16(s_game.pSpriteDirectory + e * 4u);
+    int8_t k = bmGameSheetFind(&s_game, name, NULL);
+    TEST_ASSERT(k >= 0 && s_game.sheets[k].nameId == name && s_game.sheetCount <= BM_GAME_MAX_SHEETS);
+    TEST_ASSERT(s_game.playerSheet == player && s_game.sheets[player].nameId == playerName);
+  }
+  // All of them in one room: no more than the places.
+  bmGameMovePlayer(&s_game, 1, 40, 40);
+  uint16_t misses = s_game.spriteMisses;
+  int8_t first = bmGameSheetFind(&s_game, bmRead16(s_game.pSpriteDirectory), NULL);
+  int found = 0;
+  for (uint16_t e = 0; e < s_game.spriteCount; e++) found += bmGameSheetFind(&s_game, bmRead16(s_game.pSpriteDirectory + e * 4u), NULL) >= 0;
+  TEST_ASSERT(found == BM_GAME_MAX_SHEETS && s_game.spriteMisses == misses + s_game.spriteCount - BM_GAME_MAX_SHEETS);
+  TEST_ASSERT(first >= 0 && s_game.sheets[first].nameId == bmRead16(s_game.pSpriteDirectory));
+  // Absent from the pack: none.
+  TEST_ASSERT(bmGameSheetFind(&s_game, 0xFFFF, "no_such_sprite") < 0);
 }
 
 static void testSpritesAcrossRooms(void)
@@ -3643,15 +3670,15 @@ static void testChoosingACharacter(void)
   TEST_ASSERT(s_game.dialogueSpeaker == stringId("Vesper") && s_game.dialoguePortrait == stringId("vesper_face"));
   s_game.dialogue = 0;
   // Kept as an option.
-  bmGameStart(&s_game, &s_pack, NULL);
-  TEST_ASSERT(s_game.character == mitsuki && s_game.playerSheet == mlegs);
+  bmGameStart(&s_game, &s_pack, NULL);   // (the sheets opened again: by their names)
+  TEST_ASSERT(s_game.character == mitsuki && s_game.playerSheet == sheetOf("mitsuki_legs"));
   // The player again, for the other tests.
-  TEST_ASSERT(bmGameSetCharacter(&s_game, hero) && s_game.playerSheet == legs && s_game.bankSheet[0] == legs);
+  TEST_ASSERT(bmGameSetCharacter(&s_game, hero) && s_game.playerSheet == sheetOf("player_legs") && s_game.bankSheet[0] == s_game.playerSheet);
   bmGameSayLine(&s_game, keyOf("HeroAnswers"));
   TEST_ASSERT(s_game.dialogueSpeaker == stringId("You") && s_game.dialoguePortrait == stringId("hero_face"));
   s_game.dialogue = 0;
   bmGameStart(&s_game, &s_pack, NULL);
-  TEST_ASSERT(s_game.playerSheet == legs);
+  TEST_ASSERT(s_game.playerSheet == sheetOf("player_legs"));
 }
 
 // Mitsuki's prologue (assets/mitsuki/home, its room rendered in Blender): the Character menu's
@@ -4316,6 +4343,7 @@ int main(int argc, char **argv)
   RUN_TEST(testThePushBlockPuzzle);
   RUN_TEST(testSheetsAndPalettesPerRoom);
   RUN_TEST(testSpritesAcrossRooms);
+  RUN_TEST(testSheetsOpenAsAsked);
   RUN_TEST(testWaitingForARoom);
   RUN_TEST(testDialogueScrolls);
   RUN_TEST(testSpritesAreLitTheWayTheyFace);

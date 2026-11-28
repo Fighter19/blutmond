@@ -39,6 +39,7 @@ enum {
   BM_CHUNK_SONG = BM_FOURCC('S', 'O', 'N', 'G'),
   BM_CHUNK_MODN = BM_FOURCC('M', 'O', 'D', 'N'),   // native script module (src/script/native.h)
   BM_CHUNK_CLSD = BM_FOURCC('C', 'L', 'S', 'D'),   // the classes' directory: which module each is in (src/world/actors.c)
+  BM_CHUNK_SPRD = BM_FOURCC('S', 'P', 'R', 'D'),   // the sprites' directory: each one's name and chunk (src/world/game.c)
   BM_CHUNK_DTAB = BM_FOURCC('D', 'T', 'A', 'B'),   // records of one structure (src/data/data.h)
   BM_CHUNK_FONT = BM_FOURCC('F', 'O', 'N', 'T'),   // glyphs of a font (src/ui/ui.h)
   BM_CHUNK_LANG = BM_FOURCC('L', 'A', 'N', 'G'),   // translations into one language (src/ui/text.h)

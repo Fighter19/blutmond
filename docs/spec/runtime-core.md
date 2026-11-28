@@ -597,9 +597,13 @@ bits. An attachment of the player reads the player's `x`, `y`, `facing`, `health
 
 ## 9. Sprites on screen
 
-**Loading** ([../plans/layered-sprites.md](../plans/layered-sprites.md) §2, §3). Once per pack
-every `SPRT` chunk is opened in pack order, at most 24 (an invalid one is skipped): what logic
-reads (frames, boxes, animations) is there from then on. Sprite memory holds the built-in figure
+**Loading** ([../plans/layered-sprites.md](../plans/layered-sprites.md) §2, §3). A pack has any
+number of sprites; a sheet (what logic reads: frames, boxes, animations) is opened by its name
+when something asks for it (`bmGameSheetFind`: the pack's sprites' directory, `SPRD`, says
+where it is), 24 at once. A place is taken in turn, else that of a sheet nothing has asked for
+since the room was entered and that is not kept from room to room (the player's sheets,
+`spark`, `debris`, `splash`, an effect still showing); a sheet asked for with no place left is
+not drawn (counted as a miss). A sheet's index stays valid while the room does. Sprite memory holds the built-in figure
 (tiles 0-7, bank 14) and the placeholder frame (tiles 8-11, bank 15), then the player's sheets
 (the sheets of its figure's layers in layer order, each once, in banks 0, 1, ... with the
 palette its layer names; or the sheet `player` in bank 0), which stay; the rest is given out

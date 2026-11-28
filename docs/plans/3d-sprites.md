@@ -318,7 +318,7 @@ How it fits:
   glass), a diorama (a floor of snow, a tree under snow, Hina: a yellow hoodie, flakes), a rim
   light on the lit side, a shine, an outline all round. It glows (its colours' normals black:
   the park's light does not darken it), in colours of its own.
-- **One sheet**: the pack has its 28 sprites, so his fight's things are frames of his sheet
+- **One sheet**: his fight's things are frames of his sheet
   (the snowball, the ripple, the block of ice rising and standing, an icicle, the shadow).
   199 tiles: in the park, besides Mitsuki's figure and the doors' sheet, 287 are left.
 - **The beam** is no sprite: the engine draws it as a window (one span a line, brightened), so

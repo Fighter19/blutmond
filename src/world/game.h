@@ -29,7 +29,7 @@
 #include "ui.h"
 
 #define BM_GAME_MAX_OBJECTS 64
-#define BM_GAME_MAX_SHEETS 28   // sprites in a pack (their data; what is in sprite memory: bmGameSheetBank; the cooker checks)
+#define BM_GAME_MAX_SHEETS 24   // sprites open at once (their data; a pack has any number: bmGameSheetFind; in sprite memory: bmGameSheetBank)
 #define BM_GAME_BANKS 13        // sprite palette banks given out (13: hit flash, 14-15: built in)
 #define BM_GAME_OBJ_TILES 1024  // sprite memory, in tiles
 #define BM_GAME_NO_TILES 0xFFFF
@@ -165,10 +165,18 @@ typedef struct BmGame
   // Objects of the current room, read once when the room is entered.
   uint16_t objectCount;
   BmObjectView objects[BM_GAME_MAX_OBJECTS];
-  // Sprite sheets of the pack, loaded into sprite memory when a room is entered.
+  // Sprite sheets of the pack open (bmGameSheetFind: opened by name when asked for, in a
+  // free place, else in that of one nothing has asked for since the room was entered and
+  // that is not kept from room to room: the player's, the effects'), loaded into sprite
+  // memory as they are drawn.
   const uint8_t *pSpritesFrom;                 // the pack they were loaded from
   uint32_t spritesCrc;
-  uint8_t sheetCount;
+  const uint8_t *pSpriteDirectory;             // the pack's (SPRD, pack-format.md), past its count; NULL: none
+  uint16_t spriteCount;                        // sprites in it
+  uint8_t sheetCount;                          // places used
+  uint8_t sheetEpoch;                          // counts the rooms entered (loadSprites)
+  uint32_t sheetHeld;                          // a bit per place kept from room to room
+  uint8_t sheetAsked[BM_GAME_MAX_SHEETS];      // the epoch each was last asked for
   BmSpriteSheet sheets[BM_GAME_MAX_SHEETS];
   // What is in sprite memory (layered-sprites.md §2, §3): each sheet's first tile there
   // (BM_GAME_NO_TILES: not loaded), the next free tile and where the room's part starts (after
@@ -297,6 +305,12 @@ int32_t bmGameLayerCall(BmGame *pGame, uint16_t api, const int32_t *pArgs);
 /// if they are not there; when they do not fit, the sheets least recently drawn make room.
 /// -1 if the sheet still does not fit (counted in spriteMisses); with no bank free, a bank
 /// with another palette of the sheet.
+/// The open sheet of the sprite whose name is string `nameId` (else, `nameId` 0xFFFF, `name`,
+/// in any case), opened now if it is not; -1: no such sprite (or left out of the pack), or no
+/// place for it (counted in spriteMisses). An index returned stays valid while the room does.
+int8_t bmGameSheetFind(BmGame *pGame, uint16_t nameId, const char *name);
+/// Whether the pack has the sprite named by string `nameId` (not left out of it).
+bool bmGameSpriteInPack(const BmGame *pGame, uint16_t nameId);
 int8_t bmGameSheetBank(BmGame *pGame, int8_t sheet, uint8_t palette);
 
 /// A spark at room pixel (x, y): the first frames of the sprite "spark" (if the pack has one),

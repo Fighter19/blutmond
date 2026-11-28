@@ -64,9 +64,9 @@ chunk formats named in section 3.
 - **Rooms** are numbered by the order of their `ROOM` chunks in the table, from 0. Room 0 is
   where a new game starts.
 - **What the cooker writes**, in this order: per area `VLAY`, `PALE`, `TILE`, then per room of
-  the area (if lit: its light layer's `TMAP` and its `LITE`) its `TMAP`s, `COLL`, `OBJS`, `ROOM`; then every `SPRT`, every `FIGR`, every `SONG`, every `FONT`,
+  the area (if lit: its light layer's `TMAP` and its `LITE`) its `TMAP`s, `COLL`, `OBJS`, `ROOM`; then every `SPRT`, `SPRD`, every `FIGR`, every `SONG`, every `FONT`,
   every `MODB`, `CLSD`, optionally `MODN`, every `DTAB`, the `LANG`s, `CCOR` (unless left out), and `STRS`.
-- **What the runtime reads**: `ROOM`, `TMAP`, `COLL`, `OBJS`, `LITE`, `PALE`, `TILE`, `SPRT`, `FIGR`, `SONG`,
+- **What the runtime reads**: `ROOM`, `TMAP`, `COLL`, `OBJS`, `LITE`, `PALE`, `TILE`, `SPRT`, `SPRD`, `FIGR`, `SONG`,
   `FONT`, `MODB`, `CLSD`, `MODN`, `DTAB`, `LANG`, `WRLD`, `MIGR`, `CCOR`, `STRS`. `VLAY` is written but not read; where things go in video memory is
   fixed in the runtime ([runtime-core.md](runtime-core.md) §6).
 - **Limits**: 3 graphics layers per room; 255 areas; the tiles of an area must fit the
@@ -261,6 +261,7 @@ and, if the runtime reads it directly, adding a storage back end (see
 | `SONG` | one song or sound effect: instruments, note events and its samples ([sound-format.md](sound-format.md)) |
 | `SFX ` | sound effects |
 | `MODB` | script module: classes, variables, states, functions and bytecode ([mondskript.md](mondskript.md) §11); one per class, in the order of the scripts' file names |
+| `SPRD` | the sprites' directory: `u16 count; u16 0`, then for each sprite `u16` its name (a string id) and `u16` its `SPRT` chunk's index. The runtime opens a sprite by its name without looking through the pack |
 | `CLSD` | the classes' directory: `u16 count; u16 0`, then for each class (in the order of the `MODB` chunks, each one's classes in theirs) `u32` the FNV-1a hash of its name, `u8` its kind, `u8` its index in its module, `u16` which `MODB` chunk it is in (counting them from 0). A class's index is its place here. The runtime finds classes by it without opening a module |
 | `MODN` | the same scripts as machine code for one machine, one image with a module per `MODB`, with the list of addresses to patch when it is loaded ([mondskript.md](mondskript.md) §12); optional |
 | `DTAB` | the records of one structure, read in place ([data-format.md](data-format.md) §3) |

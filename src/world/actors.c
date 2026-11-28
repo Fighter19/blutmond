@@ -1261,23 +1261,10 @@ static int32_t classNamed(const BmGame *g, const char *name)
   return name != NULL ? findClass(g, BM_SCRIPT_KIND_ACTOR, name, 0) : -1;
 }
 
+// The sheet of the sprite `name` (any case), opened if need be (the game's cache of them).
 static int8_t sheetNamed(const BmGame *g, const char *name)
 {
-  for (uint8_t k = 0; k < g->sheetCount; k++)
-  {
-    const char *n = bmPackString(g->pPack, g->sheets[k].nameId);
-    if (n == NULL || name == NULL) continue;
-    const char *x = n, *y = name;
-    for (; *x && *y; x++, y++)
-    {
-      char p = *x, q = *y;
-      if (p >= 'A' && p <= 'Z') p = (char)(p + 32);
-      if (q >= 'A' && q <= 'Z') q = (char)(q + 32);
-      if (p != q) break;
-    }
-    if (*x == 0 && *y == 0) return (int8_t)k;
-  }
-  return -1;
+  return name != NULL ? bmGameSheetFind((BmGame *)g, 0xFFFF, name) : -1;
 }
 
 // A decimal number ("3", "-1.5") as int or fix.

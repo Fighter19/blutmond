@@ -2,8 +2,8 @@
 
 Status: steps 1 to 7 built (the first version of each; what differs is said per step). Palettes: `palette` (a second image or `swap`s) in the sprite file,
 a palette table in `SPRT` version 3 ([../spec/sprite-format.md](../spec/sprite-format.md)), the
-room object's property `palette`, `set_palette` and `flash` in scripts. Sheets: every sheet's
-data opened once per pack, sprite memory and banks given out room by room per (sheet, palette)
+room object's property `palette`, `set_palette` and `flash` in scripts. Sheets: a sheet's
+data opened when it is asked for (24 at once, a pack has any number), sprite memory and banks given out room by room per (sheet, palette)
 pair, the player's sheet staying ([../spec/runtime-core.md](../spec/runtime-core.md) §9); the
 cooker's report says per room what it loads (`sprite-memory`). The test level's Gatehouse has a
 bat and a red Fast Bat, one sheet in two banks. Where it differs from sections 2 and 3: banks 0
