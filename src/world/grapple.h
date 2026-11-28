@@ -64,8 +64,10 @@ typedef struct BmGrapple
 void bmGrappleEnterRoom(struct BmGame *pGame, bool fresh);
 
 /// A frame, before the player moves: `pressed` and `keys` as the game's. True while the grapple
-/// moves the player (the body step is left out then).
+/// moves the player (the body step is left out then), or the skating minigame does (on a rink:
+/// skate.h).
 bool bmGrappleFrame(struct BmGame *pGame, uint16_t keys, uint16_t pressed);
 
-/// Draws the anchors and, while it is out, the chain and the hook.
+/// Draws the anchors and, while it is out, the chain and the hook; on a rink what the skating
+/// minigame draws behind the skater.
 uint8_t bmGrappleDraw(struct BmGame *pGame, uint8_t firstOam, uint8_t maxOam);

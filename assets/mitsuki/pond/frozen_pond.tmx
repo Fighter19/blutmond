@@ -1,0 +1,199 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<map version="1.8" tiledversion="1.8.0" orientation="orthogonal" renderorder="right-down" width="36" height="22" tilewidth="16" tileheight="16" infinite="0" nextlayerid="5" nextobjectid="16">
+ <properties>
+  <property name="music" value="ice_waltz" />
+  <property name="room_id" value="frozen_pond" />
+  <property name="title" value="The frozen pond" />
+  <property name="backdrop" value="#1c2438" />
+ </properties>
+ <tileset firstgid="1" name="frozen_pond_tiles" tilewidth="16" tileheight="16" tilecount="301" columns="16">
+  <image source="frozen_pond_tiles.png" width="256" height="304" />
+ </tileset>
+ <tileset firstgid="302" source="../../engine/blutmond_collision.tsx" />
+ <layer id="1" name="background" width="36" height="22">
+  <properties>
+   <property name="role" value="background" />
+  </properties>
+  <data encoding="csv">
+1,1,1,1,1,2,3,1,4,5,6,1,1,7,8,9,1,1,1,1,1,10,11,1,1,1,12,13,1,1,1,14,1,1,1,1,
+1,1,15,1,1,16,17,1,18,19,20,1,1,1,21,1,1,1,1,1,1,22,23,1,1,1,24,25,26,1,27,28,1,1,1,1,
+1,1,29,1,1,30,31,32,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,33,34,35,1,1,1,
+1,36,37,38,1,1,1,1,1,1,1,1,1,1,1,1,1,1,39,1,1,1,1,1,1,1,1,1,1,1,40,41,42,43,44,1,
+1,45,46,47,1,1,1,1,1,1,1,1,1,1,1,1,48,49,50,51,39,1,1,1,1,1,1,1,1,1,1,1,1,52,53,1,
+1,1,1,1,1,1,1,1,1,1,1,1,1,1,48,49,54,55,56,57,50,51,39,1,1,1,1,1,1,1,1,1,1,58,59,60,
+1,61,1,1,1,1,1,1,1,1,1,1,48,49,54,62,63,64,64,65,66,67,68,51,39,1,1,1,1,1,1,1,1,69,70,71,
+1,72,1,1,1,1,1,1,1,1,48,49,73,55,64,64,74,75,76,64,64,77,78,79,50,51,39,1,1,1,1,1,1,1,1,1,
+80,81,82,1,83,1,1,1,48,49,54,55,84,85,86,87,88,89,90,91,92,93,94,64,56,57,50,51,39,1,1,95,1,1,96,1,
+97,98,99,100,101,1,48,49,54,62,63,64,102,103,104,105,106,107,108,109,110,111,112,113,64,65,66,57,50,51,39,114,115,116,117,118,
+1,1,1,1,119,49,73,55,64,64,74,120,121,122,123,124,125,126,127,128,129,130,131,132,133,64,64,64,56,134,50,135,39,136,137,138,
+1,139,140,49,54,55,74,141,142,143,144,145,74,146,147,148,149,150,151,151,151,152,153,154,155,156,142,93,94,64,56,57,50,157,158,1,
+1,159,160,161,162,64,64,163,164,165,63,64,64,166,167,168,169,170,171,172,151,173,174,175,176,177,178,179,63,64,64,180,181,182,183,1,
+1,184,185,159,186,187,188,145,64,64,74,189,190,145,64,191,192,193,194,154,195,196,131,197,198,199,64,64,74,200,201,202,183,1,203,1,
+1,204,205,206,1,159,186,207,208,209,210,145,74,141,142,143,144,145,211,212,213,214,215,216,217,218,142,219,220,221,183,1,1,222,223,1,
+1,224,225,226,1,1,1,159,186,227,162,64,64,163,164,165,63,64,64,166,228,229,63,64,64,230,231,221,183,1,1,1,1,232,233,234,
+1,1,1,1,1,235,236,237,238,159,186,187,188,145,64,64,74,189,190,145,239,240,74,241,242,221,183,1,1,1,1,1,1,243,244,245,
+1,1,1,235,246,247,248,1,1,1,1,159,186,207,208,209,210,145,74,141,142,249,250,221,183,1,1,1,1,1,1,1,251,1,1,1,
+1,235,236,252,253,71,1,1,1,254,1,1,1,159,186,227,162,64,64,255,256,221,183,1,1,1,1,257,1,1,1,258,259,260,1,1,
+236,261,262,263,264,265,1,1,1,266,1,1,1,267,1,159,186,187,268,221,183,1,1,269,1,1,1,270,1,1,1,271,272,273,1,1,
+274,1,1,275,276,277,1,1,278,279,280,1,1,281,282,1,1,159,183,1,1,1,283,284,1,1,285,286,287,1,1,288,289,290,1,1,
+1,1,1,1,1,1,1,1,291,292,293,1,1,294,295,1,1,1,1,1,1,1,296,297,298,1,299,300,301,1,1,1,1,1,1,1
+</data>
+ </layer>
+ <layer id="3" name="collision" width="36" height="22" opacity="0.5">
+  <properties>
+   <property name="role" value="collision" />
+  </properties>
+  <data encoding="csv">
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303,303
+</data>
+ </layer>
+ <objectgroup id="4" name="objects">
+  <properties>
+   <property name="role" value="objects" />
+  </properties>
+  <object id="1" name="start" type="PlayerStart" x="288" y="286">
+   <point />
+   <properties>
+    <property name="facing" value="right" />
+   </properties>
+  </object>
+  <object id="2" name="rink" type="SkateRink" x="288" y="72">
+   <point />
+   <properties>
+    <property name="size" value="240" />
+    <property name="gold" value="20" />
+    <property name="silver" value="28" />
+    <property name="flag" value="PondSkated" />
+    <property name="exit_room" value="riverside" />
+    <property name="exit_x" value="240" />
+    <property name="exit_y" value="128" />
+    <property name="text_gates" value="Gates" />
+    <property name="text_time" value="Time" />
+    <property name="text_best" value="Best" />
+    <property name="text_start" value="A: start  B: leave" />
+    <property name="text_again" value="A: again  B: leave" />
+    <property name="text_done" value="Finished!" />
+    <property name="text_new" value="A new best!" />
+    <property name="text_go" value="Go!" />
+    <property name="text_gold" value="Gold" />
+    <property name="text_silver" value="Silver" />
+    <property name="text_bronze" value="Bronze" />
+   </properties>
+  </object>
+  <object id="3" name="gate_1" type="SkateGate" x="288" y="246">
+   <point />
+   <properties>
+    <property name="order" value="1" />
+    <property name="along" value="x" />
+    <property name="width" value="22" />
+   </properties>
+  </object>
+  <object id="4" name="gate_2" type="SkateGate" x="180" y="206">
+   <point />
+   <properties>
+    <property name="order" value="2" />
+    <property name="along" value="y" />
+    <property name="width" value="20" />
+   </properties>
+  </object>
+  <object id="5" name="gate_3" type="SkateGate" x="214" y="136">
+   <point />
+   <properties>
+    <property name="order" value="3" />
+    <property name="along" value="u" />
+    <property name="width" value="20" />
+   </properties>
+  </object>
+  <object id="6" name="gate_4" type="SkateGate" x="300" y="110">
+   <point />
+   <properties>
+    <property name="order" value="4" />
+    <property name="along" value="y" />
+    <property name="width" value="20" />
+   </properties>
+  </object>
+  <object id="7" name="gate_5" type="SkateGate" x="404" y="148">
+   <point />
+   <properties>
+    <property name="order" value="5" />
+    <property name="along" value="v" />
+    <property name="width" value="20" />
+   </properties>
+  </object>
+  <object id="8" name="gate_6" type="SkateGate" x="452" y="196">
+   <point />
+   <properties>
+    <property name="order" value="6" />
+    <property name="along" value="x" />
+    <property name="width" value="22" />
+   </properties>
+  </object>
+  <object id="9" name="gate_7" type="SkateGate" x="372" y="236">
+   <point />
+   <properties>
+    <property name="order" value="7" />
+    <property name="along" value="u" />
+    <property name="width" value="20" />
+   </properties>
+  </object>
+  <object id="10" name="gate_8" type="SkateGate" x="288" y="186">
+   <point />
+   <properties>
+    <property name="order" value="8" />
+    <property name="along" value="x" />
+    <property name="width" value="20" />
+   </properties>
+  </object>
+  <object id="11" name="rock_1" type="SkateRock" x="292" y="160">
+   <point />
+   <properties>
+    <property name="radius" value="10" />
+   </properties>
+  </object>
+  <object id="12" name="rock_2" type="SkateRock" x="236" y="176">
+   <point />
+   <properties>
+    <property name="radius" value="8" />
+   </properties>
+  </object>
+  <object id="13" name="rock_3" type="SkateRock" x="356" y="118">
+   <point />
+   <properties>
+    <property name="radius" value="8" />
+   </properties>
+  </object>
+  <object id="14" name="rock_4" type="SkateRock" x="396" y="204">
+   <point />
+   <properties>
+    <property name="radius" value="9" />
+   </properties>
+  </object>
+  <object id="15" name="rock_5" type="SkateRock" x="330" y="262">
+   <point />
+   <properties>
+    <property name="radius" value="7" />
+   </properties>
+  </object>
+ </objectgroup>
+</map>

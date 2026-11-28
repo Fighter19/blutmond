@@ -71,6 +71,7 @@ typedef enum BmObjectKind {
   BM_OBJECT_GRAPPLE_ANCHOR,   // a point the grapple bites (grapple.h draws it)
   BM_OBJECT_LIGHT,       // the room's light (light.h; cooked into its LITE chunk, not drawn)
   BM_OBJECT_PUDDLE,      // water that mirrors the room (reflect.h; not drawn itself)
+  BM_OBJECT_SKATE,       // SkateRink, SkateGate, SkateRock: the skating minigame's (skate.c tags them, draws them)
 } BmObjectKind;
 
 typedef struct BmObjectView
@@ -121,6 +122,9 @@ typedef struct BmGame
   // A door with a panel being walked through (effects.h): its object + 1 (0 none) and the
   // frames so far; the door just come through, closing behind the player, and frames left.
   uint8_t doorSeq, doorTimer, doorArrive, doorArriveTimer;
+  // On a rink, or a room just entered to be looked at (skate.h); not state. (Here it takes a
+  // byte the alignment of cmdTimes left free: BmGame does not grow.)
+  uint8_t skating;
   // Commands (commands.h): the directions as they changed (numpad), when (frame, low 16 bits).
   uint8_t cmdDirs[8];
   uint16_t cmdTimes[8];
@@ -444,8 +448,9 @@ int32_t bmGameCharacterCall(BmGame *pGame, uint32_t api, int32_t arg);
 /// `current`: who calls, actors.h). Left out of the multiboot images (src/hal/gba/story_off.c:
 /// nothing, flags off).
 int32_t bmGameStoryCall(BmGame *pGame, uint8_t current, uint32_t api, const int32_t *pArgs);
-/// The snow falling (set_snow) from OAM entry `firstOam`, at most `maxOam`; how many it used
-/// (story.c; nothing in the multiboot images).
+/// The snow falling (set_snow) from OAM entry `firstOam`, at most `maxOam`, and before it on a
+/// rink what is in front of the skater (skate.h); how many it used (story.c; nothing in the
+/// multiboot images).
 uint8_t bmGameDrawSnow(BmGame *pGame, uint8_t firstOam, uint8_t maxOam);
 
 /// A scene's hold on the player (sceneLock): each frame (bmGameDrawSnow calls it), and with

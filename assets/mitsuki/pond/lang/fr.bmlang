@@ -1,0 +1,16 @@
+# French texts of the frozen pond, the skating minigame (assets/mitsuki/pond). Each line:
+# "original" = "translation".
+language fr "Français"
+
+"The frozen pond" = "L'étang gelé"
+"Gates" = "Portes"
+"Time" = "Temps"
+"Best" = "Record"
+"A: start  B: leave" = "A : départ  B : partir"
+"A: again  B: leave" = "A : encore  B : partir"
+"Finished!" = "Terminé !"
+"A new best!" = "Nouveau record !"
+"Go!" = "Partez !"
+"Gold" = "Or"
+"Silver" = "Argent"
+"Bronze" = "Bronze"

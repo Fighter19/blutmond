@@ -16,6 +16,7 @@
 #include "puzzle.h"
 #include "collision.h"
 #include "script_api.h"
+#include "skate.h"
 #include "video.h"
 #include "ui.h"
 #include "figure.h"
@@ -279,7 +280,17 @@ static void snowPalette(BmGame *g, uint8_t level)
   }
 }
 
+static uint8_t drawSnow(BmGame *g, uint8_t first, uint8_t max);
+
 uint8_t bmGameDrawSnow(BmGame *g, uint8_t first, uint8_t max)
+{
+  // On a rink first what is in front of the skater (skate.h: the flags nearer the viewer, the
+  // marker over the next gate, the ice sprayed).
+  uint8_t used = g->skating ? bmSkateDraw(g, first, max, true) : 0;
+  return (uint8_t)(used + drawSnow(g, (uint8_t)(first + used), (uint8_t)(max - used)));
+}
+
+static uint8_t drawSnow(BmGame *g, uint8_t first, uint8_t max)
 {
   bmGameSceneFrame(g, false);   // (the story's each frame: here, after the frame's game)
   // The world under snow: its colours by how much it snows (in four steps), the snow lying.

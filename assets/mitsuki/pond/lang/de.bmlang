@@ -1,0 +1,16 @@
+# German texts of the frozen pond, the skating minigame (assets/mitsuki/pond). Each line:
+# "original" = "translation".
+language de "Deutsch"
+
+"The frozen pond" = "Der gefrorene Teich"
+"Gates" = "Tore"
+"Time" = "Zeit"
+"Best" = "Bestzeit"
+"A: start  B: leave" = "A: Start  B: Gehen"
+"A: again  B: leave" = "A: Nochmal  B: Gehen"
+"Finished!" = "Geschafft!"
+"A new best!" = "Neue Bestzeit!"
+"Go!" = "Los!"
+"Gold" = "Gold"
+"Silver" = "Silber"
+"Bronze" = "Bronze"

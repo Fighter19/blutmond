@@ -8,6 +8,7 @@
 
 #include "game.h"
 #include "hal.h"
+#include "skate.h"
 #include "sound.h"
 #include "sprite.h"
 
@@ -88,6 +89,7 @@ static bool playerFits(const BmGame *g, int32_t x, int32_t y)
 
 void bmGrappleEnterRoom(BmGame *g, bool fresh)
 {
+  g->skating = 1;   // (the skating minigame looks whether the room is a rink: skate.h)
   BmGrapple *q = &g->grapple;
   if (fresh)
   {
@@ -397,6 +399,10 @@ static void pullObject(BmGame *g)
 
 bool bmGrappleFrame(BmGame *g, uint16_t keys, uint16_t pressed)
 {
+  // On a rink the skating minigame moves the player instead (skate.h), and there is no grapple.
+  // It is asked here, where the engine asks what else moves the player, so that the engine pays
+  // nothing for it where there is no rink but a byte read.
+  if (g->skating && bmSkateFrame(g, keys, pressed)) return true;
   BmGrapple *q = &g->grapple;
   if (q->cooldown) q->cooldown--;
   switch (q->phase)
@@ -445,6 +451,9 @@ bool bmGrappleFrame(BmGame *g, uint16_t keys, uint16_t pressed)
 
 uint8_t bmGrappleDraw(BmGame *g, uint8_t firstOam, uint8_t maxOam)
 {
+  // On a rink in its place the skater's shadow and the flags behind the skater (those in front
+  // come with the snow, story.c).
+  if (g->skating) return bmSkateDraw(g, firstOam, maxOam, false);
   const BmGrapple *q = &g->grapple;
   // Nothing to draw (no anchors, the hook put away): its sheet is not even loaded.
   if ((q->phase == BM_GRAPPLE_IDLE && q->anchorCount == 0) || bmGameSheetBank(g, q->sheet, 0) < 0) return 0;

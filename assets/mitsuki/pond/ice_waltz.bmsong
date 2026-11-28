@@ -1,0 +1,147 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<song version="1" bpm="168" length="1152" loop="0" effect="0" echo="180" echo-feedback="90">
+ <instrument name="bell" wave="sine" attack="0" decay="40" sustain="70" release="24" volume="150" pan="-10" />
+ <instrument name="glint" wave="triangle" attack="0" decay="10" sustain="0" release="6" volume="60" pan="20" />
+ <instrument name="bass" wave="triangle" attack="0" decay="10" sustain="160" release="6" volume="190" pan="0" />
+ <instrument name="pah" wave="pulse12" attack="0" decay="6" sustain="40" release="4" volume="56" pan="12" />
+ <track name="tune" instrument="bell">
+  <note t="0" key="81" len="44" vel="100" />
+  <note t="48" key="78" len="20" vel="100" />
+  <note t="72" key="79" len="44" vel="100" />
+  <note t="120" key="83" len="20" vel="100" />
+  <note t="144" key="81" len="20" vel="100" />
+  <note t="168" key="79" len="20" vel="100" />
+  <note t="192" key="76" len="20" vel="100" />
+  <note t="216" key="78" len="68" vel="100" />
+  <note t="288" key="78" len="20" vel="100" />
+  <note t="312" key="83" len="20" vel="100" />
+  <note t="336" key="86" len="20" vel="100" />
+  <note t="360" key="83" len="44" vel="100" />
+  <note t="408" key="79" len="20" vel="100" />
+  <note t="432" key="81" len="20" vel="100" />
+  <note t="456" key="76" len="20" vel="100" />
+  <note t="480" key="79" len="20" vel="100" />
+  <note t="504" key="78" len="44" vel="100" />
+  <note t="552" key="74" len="20" vel="100" />
+  <note t="576" key="79" len="44" vel="100" />
+  <note t="624" key="83" len="20" vel="100" />
+  <note t="648" key="81" len="44" vel="100" />
+  <note t="696" key="78" len="20" vel="100" />
+  <note t="720" key="79" len="20" vel="100" />
+  <note t="744" key="76" len="20" vel="100" />
+  <note t="768" key="83" len="20" vel="100" />
+  <note t="792" key="81" len="68" vel="100" />
+  <note t="864" key="78" len="20" vel="100" />
+  <note t="888" key="81" len="20" vel="100" />
+  <note t="912" key="86" len="20" vel="100" />
+  <note t="936" key="86" len="44" vel="100" />
+  <note t="984" key="83" len="20" vel="100" />
+  <note t="1008" key="83" len="20" vel="100" />
+  <note t="1032" key="81" len="20" vel="100" />
+  <note t="1056" key="76" len="20" vel="100" />
+  <note t="1080" key="74" len="68" vel="100" />
+ </track>
+ <track name="glint" instrument="glint">
+  <note t="576" key="91" len="6" vel="70" />
+  <note t="624" key="95" len="6" vel="70" />
+  <note t="648" key="93" len="6" vel="70" />
+  <note t="696" key="90" len="6" vel="70" />
+  <note t="720" key="91" len="6" vel="70" />
+  <note t="744" key="88" len="6" vel="70" />
+  <note t="768" key="95" len="6" vel="70" />
+  <note t="792" key="93" len="6" vel="70" />
+  <note t="864" key="90" len="6" vel="70" />
+  <note t="888" key="93" len="6" vel="70" />
+  <note t="912" key="98" len="6" vel="70" />
+  <note t="936" key="98" len="6" vel="70" />
+  <note t="984" key="95" len="6" vel="70" />
+  <note t="1008" key="95" len="6" vel="70" />
+  <note t="1032" key="93" len="6" vel="70" />
+  <note t="1056" key="88" len="6" vel="70" />
+  <note t="1080" key="86" len="6" vel="70" />
+ </track>
+ <track name="bass" instrument="bass">
+  <note t="0" key="38" len="20" vel="110" />
+  <note t="72" key="43" len="20" vel="110" />
+  <note t="144" key="45" len="20" vel="110" />
+  <note t="216" key="38" len="20" vel="110" />
+  <note t="288" key="47" len="20" vel="110" />
+  <note t="360" key="43" len="20" vel="110" />
+  <note t="432" key="45" len="20" vel="110" />
+  <note t="504" key="38" len="20" vel="110" />
+  <note t="576" key="43" len="20" vel="110" />
+  <note t="648" key="38" len="20" vel="110" />
+  <note t="720" key="40" len="20" vel="110" />
+  <note t="792" key="45" len="20" vel="110" />
+  <note t="864" key="38" len="20" vel="110" />
+  <note t="936" key="47" len="20" vel="110" />
+  <note t="1008" key="45" len="20" vel="110" />
+  <note t="1080" key="38" len="20" vel="110" />
+ </track>
+ <track name="pah" instrument="pah">
+  <note t="24" key="62" len="12" vel="80" />
+  <note t="24" key="66" len="12" vel="80" />
+  <note t="48" key="62" len="12" vel="80" />
+  <note t="48" key="66" len="12" vel="80" />
+  <note t="96" key="62" len="12" vel="80" />
+  <note t="96" key="67" len="12" vel="80" />
+  <note t="120" key="62" len="12" vel="80" />
+  <note t="120" key="67" len="12" vel="80" />
+  <note t="168" key="61" len="12" vel="80" />
+  <note t="168" key="64" len="12" vel="80" />
+  <note t="192" key="61" len="12" vel="80" />
+  <note t="192" key="64" len="12" vel="80" />
+  <note t="240" key="62" len="12" vel="80" />
+  <note t="240" key="66" len="12" vel="80" />
+  <note t="264" key="62" len="12" vel="80" />
+  <note t="264" key="66" len="12" vel="80" />
+  <note t="312" key="62" len="12" vel="80" />
+  <note t="312" key="66" len="12" vel="80" />
+  <note t="336" key="62" len="12" vel="80" />
+  <note t="336" key="66" len="12" vel="80" />
+  <note t="384" key="62" len="12" vel="80" />
+  <note t="384" key="67" len="12" vel="80" />
+  <note t="408" key="62" len="12" vel="80" />
+  <note t="408" key="67" len="12" vel="80" />
+  <note t="456" key="61" len="12" vel="80" />
+  <note t="456" key="64" len="12" vel="80" />
+  <note t="480" key="61" len="12" vel="80" />
+  <note t="480" key="64" len="12" vel="80" />
+  <note t="528" key="62" len="12" vel="80" />
+  <note t="528" key="66" len="12" vel="80" />
+  <note t="552" key="62" len="12" vel="80" />
+  <note t="552" key="66" len="12" vel="80" />
+  <note t="600" key="62" len="12" vel="80" />
+  <note t="600" key="67" len="12" vel="80" />
+  <note t="624" key="62" len="12" vel="80" />
+  <note t="624" key="67" len="12" vel="80" />
+  <note t="672" key="62" len="12" vel="80" />
+  <note t="672" key="66" len="12" vel="80" />
+  <note t="696" key="62" len="12" vel="80" />
+  <note t="696" key="66" len="12" vel="80" />
+  <note t="744" key="64" len="12" vel="80" />
+  <note t="744" key="67" len="12" vel="80" />
+  <note t="768" key="64" len="12" vel="80" />
+  <note t="768" key="67" len="12" vel="80" />
+  <note t="816" key="61" len="12" vel="80" />
+  <note t="816" key="64" len="12" vel="80" />
+  <note t="840" key="61" len="12" vel="80" />
+  <note t="840" key="64" len="12" vel="80" />
+  <note t="888" key="62" len="12" vel="80" />
+  <note t="888" key="66" len="12" vel="80" />
+  <note t="912" key="62" len="12" vel="80" />
+  <note t="912" key="66" len="12" vel="80" />
+  <note t="960" key="62" len="12" vel="80" />
+  <note t="960" key="66" len="12" vel="80" />
+  <note t="984" key="62" len="12" vel="80" />
+  <note t="984" key="66" len="12" vel="80" />
+  <note t="1032" key="61" len="12" vel="80" />
+  <note t="1032" key="64" len="12" vel="80" />
+  <note t="1056" key="61" len="12" vel="80" />
+  <note t="1056" key="64" len="12" vel="80" />
+  <note t="1104" key="62" len="12" vel="80" />
+  <note t="1104" key="66" len="12" vel="80" />
+  <note t="1128" key="62" len="12" vel="80" />
+  <note t="1128" key="66" len="12" vel="80" />
+ </track>
+</song>

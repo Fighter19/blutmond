@@ -18,7 +18,8 @@ cooked form) is exact. Differences to keep in mind:
 - §4.5 (entity against entity) and §4.6 are not built. §4.1 to §4.4 are the design;
   runtime-core.md §5 has the rules and numbers as built.
 - Engine classes with behaviour: `PlayerStart`, `Door`, `CameraZone`, `KillZone`,
-  `SavePoint`. `Trigger` is recognised and does nothing; the others in §5 do not exist. Any
+  `SavePoint`, and the skating minigame's `SkateRink`, `SkateGate` and `SkateRock` (only in
+  the cartridge game and on the PC). `Trigger` is recognised and does nothing; the others in §5 do not exist. Any
   other class name is a script class ([mondskript.md](mondskript.md)); a name no script
   defines is ignored.
 - Of §6 the cooker reports as errors: diagonal flips, more than one `PlayerStart`, more than
@@ -479,6 +480,9 @@ Objects live in the `objects` layer.
 | `PressurePlate` | rectangle (on a floor) | pressed by a push block on it or the player standing on it (§3.9): `gate` (the name of the Gate it opens) |
 | `Gate` | rectangle (whole cells) | solid while closed; slides up while a plate holds it open (§3.9) |
 | `Puddle` | rectangle | water that mirrors the room ([runtime-core.md](runtime-core.md) §12, "Puddles"): its top edge is the water line. The room leaves the pixels of the puddle empty in every layer; the mirrored background layer shows there, `squash` rows above the water line per line of the puddle (3), wavering by `ripple` pixels (1), blended over the backdrop (the water's colour) at `strength` sixteenths (10). The player and the actors over it are mirrored too, and walking in it splashes (the sprite and the sound `splash`). Needs a free background: a room of at most two layers, no light layer |
+| `SkateRink` | point | the room is a rink for the skating minigame ([../plans/skating.md](../plans/skating.md), src/world/skate.h; not in the multiboot images): the point is the top corner of a square of floor `size` floor pixels a side (240), shown isometrically (floor (u, v) at room pixel (x + u - v, y + (u + v) / 2)); the player skates on it from the `PlayerStart`. `gold`, `silver` (seconds under which the medal is won), `flag` (a story flag turned on at the end), `exit_room`, `exit_x`, `exit_y` (where B leaves to), `text_gates`, `text_time`, `text_best`, `text_start`, `text_again`, `text_done`, `text_new`, `text_go`, `text_gold`, `text_silver`, `text_bronze` (what it says; English without them) |
+| `SkateGate` | point | a gate of the rink, two flags drawn by the engine: `order` (1 first), `along` (the way the line between the flags runs: `x` across the screen, `y` up it, `u` or `v` along the diamond's sides), `width` (half of it, floor pixels, 20) |
+| `SkateRock` | point | a rock on the rink (drawn by the room) the skater bounces off: `radius` (floor pixels, 8) |
 | `Light` | point | a light of the room (§1, "Light"; up to 4, flickering together: every one after the first takes the first's properties and only its own place): `colour` (`#ffc080`), `radius` (px, 72, at most 255), `height` (px out of the wall toward the viewer, 12), `intensity` (1.0), `flicker` (0 to 1: how far the intensity wavers, 0), `flicker_speed` (frames per step of the flicker, 6), `gain` (the light layer's strength, 0.5), `shadows` (true) |
 
 Game classes (enemies, NPCs, lanterns) are written in Mondskript and used the same way.

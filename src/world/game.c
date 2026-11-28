@@ -197,8 +197,9 @@ static int8_t sheetNamed(const BmGame *g, uint16_t name)
 }
 
 // The tiles the built-in graphics take at the start of sprite memory: the figure (8), the
-// placeholder frame (4), a snowflake (1: set_snow, story.c loads it).
-#define BUILTIN_TILES 13
+// placeholder frame (4), a snowflake (1: set_snow, story.c loads it), the skating minigame's
+// flags, marker, fleck of ice and shadow (12: skate.c loads them).
+#define BUILTIN_TILES 25
 
 // Forgets every sheet in sprite memory but the player's and gives back the banks
 // (layered-sprites.md §3): a room loads what it shows.
@@ -1944,7 +1945,8 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   }
   uint32_t events = 0;
   g->puzzle.pushing = 0;   // bmPuzzleFrame says when the player pushes
-  // The grapple (grapple.h): while it pulls the player, it moves them, not the body step.
+  // The grapple (grapple.h): while it pulls the player, it moves them, not the body step. (So
+  // does the skating minigame on a rink, through it: skate.h.)
   bool grappled = g->doorSeq == 0 && g->dialogue == 0 && bmGrappleFrame(g, keys, pressed);
   if (grappled) {}
   else if (g->doorSeq != 0 && in.dx != 0)

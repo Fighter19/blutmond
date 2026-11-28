@@ -57,6 +57,20 @@ plays (A through its lines). As Mitsuki (Character) it plays as written.
 Hina (`build/game --room riverside`). Hina's call comes on the shrine path, and from then on it
 snows outside. Back in the park, a snowman stands by the path: Up beside him, twice.
 
+**The frozen pond** (a skating minigame, [plans/skating.md](plans/skating.md); not yet on the
+way of the story): `build/game --room frozen_pond`. The pond is seen from above at an angle;
+A starts (a countdown), B leaves (to the riverside). Then skate through the eight flag gates in
+order, the red ones next (the gold marker shows which), against the clock: the D-pad turns
+the skater toward its 8 directions (the diagonals run along the pond's sides) and pushes on;
+let go, the ice keeps the speed; A kicks off (a burst and a hop), B brakes, Select starts
+again. The edge, the rocks and the flags bounce the skater off. At the end the time, the best
+time (kept in the save game) and a medal; A skates again, B leaves. In the cartridge game
+(`build-gba/game.gba`) the pond is reached by pushing the game's pack with it as the room to
+start in: `build/bmlink --mgba build-gba/game.gba push build-gba/test_level_cart_gba.bmpk
+restart:frozen_pond run 300 screenshot pond.ppm` in the emulator, or with `--xboo
+/dev/parport0` to a GBA running it from a flash cartridge. The multiboot images (and so the
+editor's runtime) have no minigame.
+
 Keys: arrows to move, X or Space is A (jump), Z is B, A and S are L and R, Return is Start,
 Backspace is Select, F11 full screen, Escape ends (in the browser it only leaves full screen). Gamepads work. The window keeps a save game
 in a file and listens for the link on `127.0.0.1:7414`.
