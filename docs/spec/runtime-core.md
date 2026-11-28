@@ -569,6 +569,8 @@ value is dropped and counts as a script error.
 | 151 | `skate_mode(mode)` | on a skating rink (a room with a `SkateRink`, skate.h): what the skater does: 0 back at the start, standing; 1 skating (the D-pad, A and B steer, the gates count); 2 gliding out, slowing, not steered; 3 standing where they are. The game on the ice is a script (the frozen pond's attachment `Rink`). Nothing off a rink, nothing in the multiboot images |
 | 152 | `skate_gates(all)` | on a skating rink: the gates passed since the start (`false`), or how many there are (`true`); 0 elsewhere |
 | 153 | `ui_cleared()` | whether the UI layer was cleared this frame (a menu closed, a room entered): what a script shows there is to be drawn again |
+| 154 | `load_state(state)` | the Debug menu's states (records of `DebugState`, assets/test_room/data/debug.ms; the menu: screens/debug_menu.ms, the Start menu's last row): at the next frame's start a fresh game (no save game read, every screen closed) as the record's character (`figure`, kept as the option), with its story `flags` on and its `weapon` given and equipped (before the room is entered: its scripts see them), in its `room` at `x`, `y` (0, 0: the room's start). False if the record is no state. Only in the game's own pack; nothing in the multiboot images |
+| 155 | `debug_states()` | how many states the pack has (found once per pack, at a frame's start): the Start menu shows its Debug row when there are any; 0 in the multiboot images |
 
 Layer functions (112-122) work only from the player's attachments, on the player's figure (a
 layer named by the figure file); from an object, or for a layer the figure does not have,
@@ -603,7 +605,7 @@ bits. An attachment of the player reads the player's `x`, `y`, `facing`, `health
 **Loading** ([../plans/layered-sprites.md](../plans/layered-sprites.md) §2, §3). A pack has any
 number of sprites; a sheet (what logic reads: frames, boxes, animations) is opened by its name
 when something asks for it (`bmGameSheetFind`: the pack's sprites' directory, `SPRD`, says
-where it is), 24 at once. A place is taken in turn, else that of a sheet nothing has asked for
+where it is), 22 at once. A place is taken in turn, else that of a sheet nothing has asked for
 since the room was entered and that is not kept from room to room (the player's sheets,
 `spark`, `debris`, `splash`, an effect still showing); a sheet asked for with no place left is
 not drawn (counted as a miss). A sheet's index stays valid while the room does. Sprite memory holds the built-in figure

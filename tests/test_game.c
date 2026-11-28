@@ -3610,6 +3610,68 @@ static void testThePuddleMirrorsTheStreet(void)
   fclose(f);
 }
 
+// Whether a story flag is on.
+static bool storyFlag(const char *name)
+{
+  uint32_t h = 2166136261u;
+  for (const char *p = name; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+  return bmInventoryCount(&s_game.inventory, h ^ 0x464C4147u) != 0;
+}
+
+// The Debug menu's state in row `row` (Start, down to Debug, A, down `row` times, A): at the next
+// frame a fresh game there.
+static void debugState(int row)
+{
+  press(BM_KEY_START);
+  press(BM_KEY_UP);   // (Debug: the last row, below Close)
+  press(BM_KEY_A);
+  TEST_ASSERT(s_game.screens.count == 2 && uiShows("Debug: start from"));
+  for (int i = 0; i < row; i++) press(BM_KEY_DOWN);
+  press(BM_KEY_A);
+  frames(2, 0);
+}
+
+// The Debug menu (the Start menu's Debug row, screens/debug_menu.ms): the states of data/debug
+// and Mitsuki's (assets/mitsuki/debug.bmdata, the pond's): each a fresh game there, as its
+// character, its story flags on (and no others: a state loaded after another forgets that one's),
+// the katana in her hand; the scene on the bench not played again after it.
+static void testTheDebugMenu(void)
+{
+  start();
+  frames(2, 0);
+  press(BM_KEY_START);
+  TEST_ASSERT(uiShows("Debug") && uiShows("Close"));
+  press(BM_KEY_B);
+  // The snowman's: the snowy park, by him.
+  debugState(3);
+  TEST_ASSERT(s_game.screens.count == 0 && strcmp(bmGameRoomId(&s_game), "park") == 0);
+  TEST_ASSERT(s_game.playerFigure.layerCount != 0 && strcmp(bmPackString(&s_pack, s_game.playerFigure.nameId), "player_mitsuki") == 0);
+  TEST_ASSERT(storyFlag("Snowing") && storyFlag("ParkDone") && storyFlag("HinaMessage") && !storyFlag("SnowmanDone"));
+  TEST_ASSERT(abs(BM_FIX_INT(s_game.player.x) - 360) <= 1 && s_game.snow != 0);
+  uint32_t katana = 2166136261u;
+  for (const char *p = "Katana"; *p; p++) katana = (katana ^ (uint8_t)*p) * 16777619u;
+  TEST_ASSERT(bmInventoryCount(&s_game.inventory, katana) == 1 && s_game.inventory.equipped[0] == katana);
+  // After the bench: the park as the scene left it (Hina gone, no scene again), no snow.
+  debugState(2);
+  TEST_ASSERT(strcmp(bmGameRoomId(&s_game), "park") == 0 && abs(BM_FIX_INT(s_game.player.x) - 170) <= 1);
+  TEST_ASSERT(storyFlag("ParkDone") && !storyFlag("Snowing") && !storyFlag("HinaMessage") && !storyFlag("ParkFound"));
+  frames(120, 0);
+  TEST_ASSERT(!storyFlag("ParkFound") && s_game.dialogue == 0 && s_game.lockTimer == 0 && s_game.snow == 0);
+  int32_t x = BM_FIX_INT(s_game.player.x);
+  frames(30, BM_KEY_LEFT);
+  TEST_ASSERT(BM_FIX_INT(s_game.player.x) < x - 10);   // she walks: the search is ahead
+  // The frozen pond: on the ice, at the start of the minigame.
+  debugState(4);
+  TEST_ASSERT(strcmp(bmGameRoomId(&s_game), "frozen_pond") == 0 && s_game.skating && s_game.hudHidden);
+  // The prologue: asleep at home, nothing of the story yet.
+  debugState(1);
+  TEST_ASSERT(strcmp(bmGameRoomId(&s_game), "mitsuki_home") == 0 && !storyFlag("ParkDone") && s_game.inventory.equipped[0] == 0);
+  // The hero's first room: the hero again.
+  debugState(0);
+  TEST_ASSERT(strcmp(bmGameRoomId(&s_game), "test_room") == 0 && strcmp(bmPackString(&s_pack, s_game.playerFigure.nameId), "player") == 0);
+}
+
+
 // The playable characters (game.h, set_character; data/characters.bmdata): the System menu has
 // a row for the Character menu, which lists the characters whose figure the pack has;
 // choosing Mitsuki (assets/mitsuki, rendered in Blender) makes her figure the player's in
@@ -4354,6 +4416,7 @@ int main(int argc, char **argv)
   RUN_TEST(testPuddlesSplash);
   RUN_TEST(testColourCorrection);
   RUN_TEST(testChoosingACharacter);
+  RUN_TEST(testTheDebugMenu);
   RUN_TEST(testMitsukisPrologue);
   RUN_TEST(testMitsukisParkScene);
   RUN_TEST(testTheStreetBeforeAndAfterTheNightmare);

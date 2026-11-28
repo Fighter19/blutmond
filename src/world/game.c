@@ -1162,6 +1162,11 @@ static void readOptions(BmGame *g);
 
 BmResult bmGameStart(BmGame *g, const BmPack *pPack, const char *roomId)
 {
+  return bmGameStartWith(g, pPack, roomId, NULL, NULL);
+}
+
+BmResult bmGameStartWith(BmGame *g, const BmPack *pPack, const char *roomId, void (*prepare)(BmGame *, void *), void *pContext)
+{
   memset(g, 0, sizeof(*g));
   g->pPack = pPack;
   g->equipPalette = 0xFFFF;
@@ -1183,6 +1188,7 @@ BmResult bmGameStart(BmGame *g, const BmPack *pPack, const char *roomId)
     BmStateBlock block = bmGameStateBlock(g);
     bmStateSchemaHash(&block, 1);
   }
+  if (prepare != NULL) prepare(g, pContext);
   BmResult r = enterRoom(g, (uint32_t)index, true);
   if (r != BM_SUCCESS) return r;
   BmObjectView start;
@@ -1820,6 +1826,7 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   uint16_t pressed = (uint16_t)(keys & ~previous);
   g->keysPrevious = keys;
   if (g->returnPending) returnToSave(g);
+  if (bmGameStoryFrameStart(g)) return;   // a state of the Debug menu loaded: a fresh start (story.c)
   // Hit stop: the game holds still for a moment after a heavy hit (pictures and sound go on).
   if (g->hitStop != 0)
   {

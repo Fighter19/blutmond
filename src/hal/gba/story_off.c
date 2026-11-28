@@ -51,3 +51,9 @@ void bmGameStoryPresent(BmGame *g)
 {
   (void)g;
 }
+
+bool bmGameStoryFrameStart(BmGame *g)
+{
+  (void)g;
+  return false;
+}

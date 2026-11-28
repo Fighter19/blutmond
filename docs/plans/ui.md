@@ -50,7 +50,10 @@ Needed by: [first-items.md](first-items.md) steps 3 and 4, [dialogue.md](dialogu
 ## 1. What this is for
 
 - A **Start menu**: Start pauses the game and opens a menu with the player's status and the
-  entries Equipment, Items, Spells, System (save data, options).
+  entries Equipment, Items, Spells, System (save data, options); in the game's own pack also
+  Debug (its last row): states to start from, each a fresh game as a character at a point of
+  its story (`load_state`, records of `DebugState`: the hero's first room; Mitsuki's prologue,
+  the park after the bench, the snowman, the frozen pond).
 - An **Equipment menu**: slots on one side, what fits the chosen slot on the other, the
   change in stats before it is confirmed.
 - The pieces those are made of, so a game builds its own: title screen, shop, dialogue box,

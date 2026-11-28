@@ -112,6 +112,14 @@ set(BM_TEST_LEVEL_CART_ROOMS ${BM_TEST_LEVEL_ROOMS})
 list(APPEND BM_TEST_LEVEL_CART_ROOMS ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/frozen_pond.tmx
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/rink.ms
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/mitsuki_skate.bmsprite
+  ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/debug.bmdata
+  # The Debug menu (the Start menu's last row): states to start from, the hero's and Mitsuki's
+  # (her story's, the pond's). Only in the game's pack, as the pond: in the packs the GBA tests
+  # compare its scripts and records moved the boss test's frame at the edge (above).
+  ${PROJECT_SOURCE_DIR}/assets/test_room/data/debug.ms
+  ${PROJECT_SOURCE_DIR}/assets/test_room/data/debug.bmdata
+  ${PROJECT_SOURCE_DIR}/assets/test_room/screens/debug_menu.ms
+  ${PROJECT_SOURCE_DIR}/assets/mitsuki/debug.bmdata
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/ice_waltz.bmsong
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/de.bmlang ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/fr.bmlang)
 if(BM_LIGHT_EXPERIMENTAL)
@@ -398,9 +406,10 @@ if(BM_PLATFORM STREQUAL "gba")
   list(FILTER BM_TEST_LEVEL_MB_ROOMS EXCLUDE REGEX "torch_hall|rural_street|mitsuki_home|park|riverside|shrine_path")
   # Nor the street's scripts (the music's Threat, the bench): only that room uses them. Nor
   # Mitsuki, her prologue (assets/mitsuki/: all of it) and the Character menu: with one
-  # playable character the System menu offers no choice.
+  # playable character the System menu offers no choice. Nor the Debug menu and its states (a
+  # multiboot image cannot load them: story_off.c; the Start menu asks debug_states(), 0 there).
   set(BM_TEST_LEVEL_MB_ASSETS ${BM_TEST_LEVEL_ASSETS})
-  list(FILTER BM_TEST_LEVEL_MB_ASSETS EXCLUDE REGEX "scripts/(threat|bench)\\.ms$|assets/mitsuki/|characters\\.(ms|bmdata)$|character_menu\\.ms$")
+  list(FILTER BM_TEST_LEVEL_MB_ASSETS EXCLUDE REGEX "scripts/(threat|bench)\\.ms$|assets/mitsuki/|characters\\.(ms|bmdata)$|character_menu\\.ms$|debug\\.(ms|bmdata)$|debug_menu\\.ms$")
   set(BM_TEST_LEVEL_MB_PACK ${CMAKE_BINARY_DIR}/test_level_mb_gba.bmpk)
   add_custom_command(OUTPUT ${BM_TEST_LEVEL_MB_PACK}
     COMMAND ${BM_BMCOOK} --profile gba ${BM_TEST_LEVEL_ABSENT} -o ${BM_TEST_LEVEL_MB_PACK} ${BM_TEST_LEVEL_MB_ROOMS} ${BM_TEST_LEVEL_MB_ASSETS}

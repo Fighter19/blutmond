@@ -29,7 +29,7 @@
 #include "ui.h"
 
 #define BM_GAME_MAX_OBJECTS 64
-#define BM_GAME_MAX_SHEETS 24   // sprites open at once (their data; a pack has any number: bmGameSheetFind; in sprite memory: bmGameSheetBank)
+#define BM_GAME_MAX_SHEETS 22   // sprites open at once (their data; a pack has any number: bmGameSheetFind; in sprite memory: bmGameSheetBank)
 #define BM_GAME_BANKS 13        // sprite palette banks given out (13: hit flash, 14-15: built in)
 #define BM_GAME_OBJ_TILES 1024  // sprite memory, in tiles
 #define BM_GAME_NO_TILES 0xFFFF
@@ -402,6 +402,9 @@ int32_t bmGameFindRoom(const BmPack *pPack, const char *roomId);
 /// Starts in the given room (NULL: the first room), at its PlayerStart. The video state is set
 /// up (room layers, sprites). `pPack` must stay valid.
 BmResult bmGameStart(BmGame *pGame, const BmPack *pPack, const char *roomId);
+/// The same, with `prepare` called after the game is reset and before the room is entered (the
+/// Debug menu's states: their flags and items there before the room's scripts look).
+BmResult bmGameStartWith(BmGame *pGame, const BmPack *pPack, const char *roomId, void (*prepare)(BmGame *, void *), void *pContext);
 
 /// One frame of game logic for the buttons held (BM_KEY_*), then camera and sprites.
 void bmGameFrame(BmGame *pGame, uint16_t keys);
@@ -457,6 +460,9 @@ const char *bmGameChosenCharacter(const BmGame *pGame);
 /// character_count() (`api`: their BmScriptApi index; `arg` the name).
 int32_t bmGameCharacterCall(BmGame *pGame, uint32_t api, int32_t arg);
 
+/// At a frame's start: a state the Debug menu asked for (load_state, story.c) loaded, a fresh
+/// game (true: the frame is that start); false if none was asked for.
+bool bmGameStoryFrameStart(BmGame *pGame);
 /// The scripts' story functions (story.c): owner_turn(side), flag(#name), set_flag(#name, on),
 /// set_light(colour, intensity, ambient), set_glow(percent), draw_in_front(on), set_snow(percent) (`api`: their BmScriptApi index;
 /// `current`: who calls, actors.h). Left out of the multiboot images (src/hal/gba/story_off.c:

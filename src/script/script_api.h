@@ -179,7 +179,9 @@ typedef enum BmScriptType {
   X(set_solid,         VOID, 2, INT,   INT,   VOID,  VOID, 0) \
   X(skate_mode,        VOID, 1, INT,   VOID,  VOID,  VOID, 0) \
   X(skate_gates,       INT,  1, BOOL,  VOID,  VOID,  VOID, 0) \
-  X(ui_cleared,        BOOL, 0, VOID,  VOID,  VOID,  VOID, 0)
+  X(ui_cleared,        BOOL, 0, VOID,  VOID,  VOID,  VOID, 0) \
+  X(load_state,        BOOL, 1, RECORD, VOID, VOID,  VOID, 0) \
+  X(debug_states,      INT,  0, VOID,  VOID,  VOID,  VOID, 0)
 
 // record_get(table, key, field), record_count(table), record_at(table, index): what the
 // compiler makes of record<S> values (docs/plans/structures.md §6). table: string id of the
@@ -349,6 +351,12 @@ typedef enum BmScriptType {
 // them, the gates count); 2 gliding out (slowing down, not steered); 3 standing where they are.
 // skate_gates(false) is how many gates were passed in this run (from the start: mode 0), (true)
 // how many there are. Nothing off a rink, and nothing in the multiboot images.
+//
+// load_state(record<DebugState>): the Debug menu's states (debug_menu.ms): at the next frame's
+// start a fresh game (no save game read, the menus closed) as the record's character (the
+// option, kept), its story flags on and its weapon given and equipped, in its room at x, y (0,
+// 0: the room's start). False if the record is no state. debug_states(): how many there are
+// (records of DebugState; the Start menu's Debug row). Nothing in the multiboot images (0).
 //
 // ui_cleared(): whether the UI layer was cleared this frame (a menu closed, a room entered):
 // what a script shows there is to be drawn again.

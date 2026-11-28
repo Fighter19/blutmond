@@ -183,6 +183,13 @@ void bmDataPrepare(const BmPack *pPack)
   openAll(pPack);
 }
 
+const BmDataTable *bmDataTables(const BmPack *pPack, uint8_t *pCount)
+{
+  openAll(pPack);
+  *pCount = s_all.count;
+  return s_all.tables;
+}
+
 bool bmDataFindRecord(const BmPack *pPack, uint32_t key, BmDataTable *pTable, const uint8_t **ppRecord)
 {
   if (key == 0) return false;

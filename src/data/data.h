@@ -63,6 +63,9 @@ bool bmDataFindTable(const BmPack *pPack, uint16_t structure, BmDataTable *pTabl
 /// not pay for it in the middle of a game frame. bmDataFindRecord does it when the pack changed.
 void bmDataPrepare(const BmPack *pPack);
 
+/// The pack's tables, opened (as bmDataPrepare): `*pCount` of them.
+const BmDataTable *bmDataTables(const BmPack *pPack, uint8_t *pCount);
+
 /// The table that holds the record with this key, and the record (any structure).
 bool bmDataFindRecord(const BmPack *pPack, uint32_t key, BmDataTable *pTable, const uint8_t **ppRecord);
 

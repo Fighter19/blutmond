@@ -1060,6 +1060,8 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
   case BM_SCRIPT_API_set_solid:
   case BM_SCRIPT_API_skate_mode:
   case BM_SCRIPT_API_skate_gates:
+  case BM_SCRIPT_API_load_state:
+  case BM_SCRIPT_API_debug_states:
     *result = bmGameStoryCall(g, i, api, args);
     break;
   case BM_SCRIPT_API_layer_track:

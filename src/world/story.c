@@ -9,6 +9,8 @@
 // it (no menu lists it): the same in every room, kept in the save game.
 
 #include "actors.h"
+#include "attachments.h"
+#include "data.h"
 #include "game.h"
 #include "inventory.h"
 #include "light.h"
@@ -46,6 +48,121 @@ static uint16_t s_beamLines[BM_HAL_SCREEN_HEIGHT + 1] BM_EWRAM_BSS;
 // Solid objects (set_solid): width and height of a box standing on the anchor (0: not solid).
 static uint8_t s_solid[BM_ACTORS_MAX][2] BM_EWRAM_BSS;
 static BmSolidBox s_boxes[BM_PUZZLE_BLOCKS + BM_ACTORS_MAX] BM_EWRAM_BSS;
+
+// --- The Debug menu's states (load_state; assets/test_room/screens/debug_menu.ms) --------------
+
+// A state is a record of the structure DebugState (assets/test_room/data/debug.ms): its title,
+// `figure` (the character: #none keeps the one chosen), `room`, `x`, `y` (0, 0: the room's
+// start), `flags` (story flags on), `weapon` (given and equipped). Its fields by name.
+typedef struct LoadState
+{
+  BmDataTable table;
+  const uint8_t *pRecord;
+  BmDataField figure, room, x, y, flags, weapon;
+} LoadState;
+
+static uint32_t s_loadState;   // the record asked for, loaded at the next frame's start; 0: none
+// How many states the pack has, found once for it (bmGameStoryFrameStart): the Start menu asks
+// as it opens, in a frame at the edge (the boss test's).
+static const uint8_t *s_debugPack;
+static int32_t s_debugStates;
+
+static bool stateField(const BmPack *pPack, const BmDataTable *t, const char *name, BmDataField *f)
+{
+  for (uint16_t i = 0; i < t->fieldCount; i++)
+  {
+    *f = bmDataTableField(t, i);
+    const char *n = bmPackString(pPack, f->name);
+    if (n != NULL && strcmp(n, name) == 0) return true;
+  }
+  return false;
+}
+
+static bool stateOf(const BmPack *pPack, uint32_t key, LoadState *st)
+{
+  const char *n;
+  return key != 0 && bmDataFindRecord(pPack, key, &st->table, &st->pRecord) &&
+         (n = bmPackString(pPack, st->table.structure)) != NULL && strcmp(n, "DebugState") == 0 &&
+         stateField(pPack, &st->table, "figure", &st->figure) && stateField(pPack, &st->table, "room", &st->room) &&
+         stateField(pPack, &st->table, "x", &st->x) && stateField(pPack, &st->table, "y", &st->y) &&
+         stateField(pPack, &st->table, "flags", &st->flags) && stateField(pPack, &st->table, "weapon", &st->weapon);
+}
+
+static int32_t stateRead(const LoadState *st, const BmDataField *f, uint8_t element)
+{
+  return bmDataRead(&st->table, st->pRecord, (uint16_t)(f->offset + element * bmDataTypeSize((BmDataType)f->type)), (BmDataType)f->type);
+}
+
+// How many states the pack has (the records of DebugState). (The tables opened already: walking
+// the pack's chunks in the cartridge cost the Start menu's first frame a missed frame.)
+static int32_t debugStates(const BmPack *pPack)
+{
+  uint8_t count;
+  const BmDataTable *t = bmDataTables(pPack, &count);
+  for (uint8_t i = 0; i < count; i++)
+  {
+    const char *n = bmPackString(pPack, t[i].structure);
+    if (n != NULL && strcmp(n, "DebugState") == 0) return t[i].recordCount;
+  }
+  return 0;
+}
+
+static int32_t loadStateAsk(BmGame *g, uint32_t key)
+{
+  LoadState st;
+  if (!stateOf(g->pPack, key, &st)) return 0;
+  s_loadState = key;
+  return 1;
+}
+
+// After the game was reset, before the room is entered: the story flags and the weapon.
+static void prepareState(BmGame *g, void *pContext)
+{
+  const LoadState *st = pContext;
+  for (uint8_t k = 0; k < st->flags.count; k++)
+  {
+    uint16_t name = (uint16_t)stateRead(st, &st->flags, k);
+    const char *p = name != 0xFFFF ? bmPackString(g->pPack, name) : NULL;
+    if (p == NULL || strcmp(p, "none") == 0) continue;
+    uint32_t h = 2166136261u;
+    for (; *p != 0; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    bmInventoryGive(&g->inventory, h ^ 0x464C4147u, 1);   // "FLAG": as set_flag
+  }
+  uint32_t weapon = (uint32_t)stateRead(st, &st->weapon, 0);
+  if (weapon != 0) bmInventoryGive(&g->inventory, weapon, 1);
+}
+
+bool bmGameStoryFrameStart(BmGame *g)
+{
+  if (s_debugPack != g->pPack->pData)
+  {
+    s_debugPack = g->pPack->pData;
+    s_debugStates = debugStates(g->pPack);
+  }
+  if (s_loadState == 0) return false;
+  uint32_t key = s_loadState;
+  s_loadState = 0;
+  const BmPack *pPack = g->pPack;
+  LoadState st;
+  if (!stateOf(pPack, key, &st)) return false;
+  const char *room = bmPackString(pPack, (uint16_t)stateRead(&st, &st.room, 0));
+  int32_t index = room != NULL ? bmGameFindRoom(pPack, room) : -1;
+  if (index < 0) return false;
+  // The character: an option (bmGameStart reads it).
+  uint16_t figure = (uint16_t)stateRead(&st, &st.figure, 0);
+  const char *f = bmPackString(pPack, figure);
+  if (f != NULL && strcmp(f, "none") != 0 && bmGameHasCharacter(g, figure))
+  {
+    g->character = figure;
+    bmGameWriteOptions(g);
+  }
+  if (bmGameStartWith(g, pPack, room, prepareState, &st) != BM_SUCCESS) return false;
+  int32_t x = stateRead(&st, &st.x, 0), y = stateRead(&st, &st.y, 0);
+  if (x != 0 || y != 0) bmGameMovePlayer(g, (uint32_t)index, x, y);
+  uint32_t weapon = (uint32_t)stateRead(&st, &st.weapon, 0);
+  if (weapon != 0) bmAttachmentsEquip(g, 0, weapon);
+  return true;
+}
 
 int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t *args)
 {
@@ -87,6 +204,8 @@ int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t 
     return 0;
   }
   if (api == BM_SCRIPT_API_skate_mode || api == BM_SCRIPT_API_skate_gates) return bmSkateCall(g, api, args);
+  if (api == BM_SCRIPT_API_load_state) return loadStateAsk(g, (uint32_t)args[0]);
+  if (api == BM_SCRIPT_API_debug_states) return s_debugStates;
   if (api == BM_SCRIPT_API_set_snow)
   {
     g->snow = (uint8_t)(args[0] < 0 ? 0 : args[0] > 100 ? 100 : args[0]);
