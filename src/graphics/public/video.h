@@ -64,6 +64,11 @@ BmResult bmTilesLoadObj(uint16_t tileIndex, const void *pData, uint32_t size);
 /// Map entries: tile (bits 0-9), hflip (10), vflip (11), palette bank (12-15).
 BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEntries, uint32_t count);
 
+/// Map entries down a column of a screen block: entry i goes to `firstEntry + 32 * i`. The
+/// column must stay within the block's 32 rows. Some hardware (the SNES) writes a column in
+/// one go, which a loop of bmMapLoad calls would not let it.
+BmResult bmMapLoadColumn(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEntries, uint32_t count);
+
 static inline uint16_t bmMapEntry(uint16_t tile, bool hflip, bool vflip, uint8_t paletteBank)
 {
   return (uint16_t)((tile & 0x3FF) | (hflip ? 0x400 : 0) | (vflip ? 0x800 : 0) | ((paletteBank & 15) << 12));

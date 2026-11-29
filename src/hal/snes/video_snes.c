@@ -66,6 +66,15 @@ static bool s_scrollDirty;
 static uint16_t s_queueAddress[MAP_QUEUE] BM_EWRAM_BSS;
 static uint16_t s_queueValue[MAP_QUEUE] BM_EWRAM_BSS;
 static uint16_t s_queued;
+
+// Columns of map cells waiting for the vertical blank, each written with one DMA transfer
+// with the address stepping by 32 words. They are older than any cell in the queue above:
+// before a cell is queued after a column, the columns become cells (see queueColumnsAsCells).
+#define COLUMN_JOBS 8
+static uint16_t s_columnAddress[COLUMN_JOBS];
+static uint8_t s_columnCount[COLUMN_JOBS];
+static uint16_t s_columnData[COLUMN_JOBS][32] BM_EWRAM_BSS;
+static uint8_t s_columns;
 // Set when cells did not fit into the queue (an engine that writes more in a frame than it
 // should). A flag rather than a count: the compiler would merge two counters' increments
 // into one store through a pointer chosen at run time, which costs on this processor.
@@ -76,6 +85,25 @@ static bool s_blanked;
 
 // Brightness per line: 32 dark lines, 160 lines of picture, dark to the end.
 static const uint8_t s_brightnessTable[] = { 32, 0x00, 127, 0x0F, 33, 0x0F, 1, 0x00, 0 };
+
+// Writes the queued columns (in the vertical blank, or with the screen off).
+static void flushColumns(void)
+{
+  for (uint8_t j = 0; j < s_columns; j++)
+  {
+    uint32_t source = (uint32_t)(uintptr_t)s_columnData[j];
+    REG_VMAIN = 0x81;                 // the address steps by 32 words
+    REG_VMADD = s_columnAddress[j];
+    REG_DMAP(0) = 0x01;
+    REG_BBAD(0) = 0x18;
+    REG_A1T(0) = (uint16_t)source;
+    REG_A1B(0) = (uint8_t)(source >> 16);
+    REG_DAS(0) = (uint16_t)(s_columnCount[j] * 2u);
+    REG_MDMAEN = 0x01;
+  }
+  s_columns = 0;
+  REG_VMAIN = 0x80;
+}
 
 static void flushQueue(void)
 {
@@ -95,6 +123,7 @@ static void blank(void)
   REG_INIDISP = 0x80;
   REG_VMAIN = 0x80;
   flushQueue();
+  flushColumns();
 }
 
 // The word address in the SNES's video memory of a byte offset in the GBA's background
@@ -141,6 +170,7 @@ void bmVideoInit(void)
   s_spritesOn = false;
   s_scrollDirty = true;
   s_queued = 0;
+  s_columns = 0;
   snes_enable_vblank();
 }
 
@@ -300,6 +330,44 @@ BmResult bmTilesLoadObj(uint16_t tileIndex, const void *pData, uint32_t size)
   return BM_SUCCESS;
 }
 
+// The queued columns as cells at the end of the cell queue, so that cells queued after them
+// are written after them. Returns false if they do not fit.
+static bool queueColumnsAsCells(void)
+{
+  for (uint8_t j = 0; j < s_columns; j++)
+  {
+    uint8_t n = s_columnCount[j];
+    if (n > MAP_QUEUE - s_queued) return false;
+    for (uint8_t i = 0; i < n; i++)
+    {
+      s_queueAddress[s_queued] = (uint16_t)(s_columnAddress[j] + 32u * i);
+      s_queueValue[s_queued] = s_columnData[j][i];
+      s_queued++;
+    }
+  }
+  s_columns = 0;
+  return true;
+}
+
+BmResult bmMapLoadColumn(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEntries, uint32_t count)
+{
+  if (screenBlock < 24 || screenBlock > 31 || pEntries == NULL || firstEntry >= 32u * 32u ||
+      count > 32u - firstEntry / 32u)
+  {
+    return BM_ERROR_INVALID_ARGUMENT;
+  }
+  if (s_columns == COLUMN_JOBS && !queueColumnsAsCells())
+  {
+    bm_snes_map_lost = true;
+    return BM_ERROR_OUT_OF_MEMORY;
+  }
+  uint8_t j = s_columns++;
+  s_columnAddress[j] = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
+  s_columnCount[j] = (uint8_t)count;
+  memcpy(s_columnData[j], pEntries, count * 2u);
+  return BM_SUCCESS;
+}
+
 BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEntries, uint32_t count)
 {
   // Screen blocks 24-31 only (see the top of the file); a block is 0x400 words.
@@ -310,6 +378,11 @@ BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEn
   }
   uint16_t address = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
   uint16_t n = (uint16_t)count;
+  if (s_columns != 0 && !queueColumnsAsCells())
+  {
+    bm_snes_map_lost = true;
+    return BM_ERROR_OUT_OF_MEMORY;
+  }
   uint16_t queued = s_queued;
   if (n > MAP_QUEUE - queued)
   {
@@ -444,6 +517,7 @@ uint32_t bmVideoWaitFrame(void)
   }
   REG_VMAIN = 0x80;
   flushQueue();
+  flushColumns();
   if (s_blanked)
   {
     s_blanked = false;

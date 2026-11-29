@@ -93,26 +93,41 @@ BmResult bmRoomOpen(BmRoom *pRoom, const BmPack *pPack, uint32_t index)
 }
 
 
-// The cells of a column or a row of a layer, written to their places in the hardware ring map.
-// The fields of the layer are read once and the offset into the room map follows the cells,
-// rather than being multiplied out for each: on the SNES a cell costs a few hundred cycles
-// otherwise. Outside the room the cells are 0.
+// The cells of a column or a row of a layer, written to their places in the hardware ring map:
+// a column with up to two bmMapLoadColumn calls (the ring's rows wrap after 32), a row with up
+// to three bmMapLoad calls (a row is two screen blocks wide). The fields of the layer are read
+// once and the offset into the room map follows the cells. Outside the room the cells are 0.
 static void writeColumn(const BmRoomLayer *pLayer, int32_t x)
 {
-  uint32_t width = pLayer->width8;
-  int32_t height = pLayer->height8;
-  const uint8_t *pEntries = pLayer->pEntries;
+  int32_t y0 = pLayer->windowY;
+  uint16_t column[WINDOW_ROWS];
+  // The rows of the window that are in the room: first to end; the others are 0.
+  int32_t first = 0, end = 0;
+  if (x >= 0 && x < pLayer->width8)
+  {
+    first = y0 < 0 ? -y0 : 0;
+    end = pLayer->height8 - y0;
+    if (end > WINDOW_ROWS) end = WINDOW_ROWS;
+    if (first > end) first = end;
+  }
+  uint8_t n = 0;
+  for (; n < first; n++) column[n] = 0;
+  if (n < end)
+  {
+    uint32_t stride = (uint32_t)pLayer->width8 * 2u;
+    const uint8_t *p = pLayer->pEntries + ((uint32_t)(y0 + n) * pLayer->width8 + (uint32_t)x) * 2u;
+    for (; n < end; n++, p += stride) column[n] = bmRead16(p);
+  }
+  for (; n < WINDOW_ROWS; n++) column[n] = 0;
+
   uint32_t hx = (uint32_t)x & (HW_COLS - 1);
   uint8_t block = (uint8_t)(FIRST_SCREEN_BLOCK + pLayer->bg * 2 + (hx >= 32 ? 1 : 0));
-  bool inside = x >= 0 && (uint32_t)x < width;
-  int32_t y = pLayer->windowY;
-  // Unsigned arithmetic wraps the same way for rows above the room, which are not read.
-  uint32_t offset = (uint32_t)y * width + (uint32_t)x;
-  for (int32_t n = 0; n < WINDOW_ROWS; n++, y++, offset += width)
+  uint32_t hy = (uint32_t)y0 & (HW_ROWS - 1);
+  uint32_t run = HW_ROWS - hy < WINDOW_ROWS ? HW_ROWS - hy : WINDOW_ROWS;
+  bmMapLoadColumn(block, (uint16_t)(hy * 32 + (hx & 31)), column, run);
+  if (run < WINDOW_ROWS)
   {
-    uint16_t entry = inside && y >= 0 && y < height ? bmRead16(pEntries + offset * 2u) : 0;
-    uint32_t hy = (uint32_t)y & (HW_ROWS - 1);
-    bmMapLoad(block, (uint16_t)(hy * 32 + (hx & 31)), &entry, 1);
+    bmMapLoadColumn(block, (uint16_t)(hx & 31), column + run, WINDOW_ROWS - run);
   }
 }
 
@@ -121,15 +136,24 @@ static void writeRow(const BmRoomLayer *pLayer, int32_t y)
   uint32_t width = pLayer->width8;
   const uint8_t *pEntries = pLayer->pEntries;
   bool inside = y >= 0 && y < pLayer->height8;
-  uint32_t hy = (uint32_t)y & (HW_ROWS - 1);
-  int32_t x = pLayer->windowX;
-  uint32_t offset = (uint32_t)y * width + (uint32_t)x;
-  for (int32_t n = 0; n < WINDOW_COLS; n++, x++, offset++)
+  int32_t x0 = pLayer->windowX;
+  uint16_t row[WINDOW_COLS];
+  uint32_t offset = (uint32_t)y * width + (uint32_t)x0;
+  int32_t x = x0;
+  for (uint8_t n = 0; n < WINDOW_COLS; n++, x++, offset++)
   {
-    uint16_t entry = inside && x >= 0 && (uint32_t)x < width ? bmRead16(pEntries + offset * 2u) : 0;
-    uint32_t hx = (uint32_t)x & (HW_COLS - 1);
+    row[n] = inside && x >= 0 && (uint32_t)x < width ? bmRead16(pEntries + offset * 2u) : 0;
+  }
+
+  uint32_t hy = (uint32_t)y & (HW_ROWS - 1);
+  for (uint32_t n = 0; n < WINDOW_COLS;)
+  {
+    uint32_t hx = (uint32_t)(x0 + (int32_t)n) & (HW_COLS - 1);
+    uint32_t run = 32 - (hx & 31);
+    if (run > WINDOW_COLS - n) run = WINDOW_COLS - n;
     uint8_t block = (uint8_t)(FIRST_SCREEN_BLOCK + pLayer->bg * 2 + (hx >= 32 ? 1 : 0));
-    bmMapLoad(block, (uint16_t)(hy * 32 + (hx & 31)), &entry, 1);
+    bmMapLoad(block, (uint16_t)(hy * 32 + (hx & 31)), row + n, run);
+    n += run;
   }
 }
 

@@ -13,6 +13,10 @@
 #include "physical_device.h"
 #include "video.h"
 
+#ifdef BM_SNES_SPIKES
+#include <snes.h>
+#endif
+
 #include <stdio.h>
 
 extern const uint8_t bm_embedded_pack[], bm_embedded_pack_end[];
@@ -32,20 +36,41 @@ int main(void)
   for (;;)
   {
     uint32_t videoFrame = bmVideoWaitFrame();
+#ifdef BM_SNES_STATS
+    static uint32_t s_lastVideo;
+#endif
     bmGameFrame(&s_game, bmHalInputKeys());
 #ifdef BM_SNES_BENCH
     // For measuring: ends the run (in an emulator) after this many frames of the game.
     if (s_game.frame == BM_SNES_BENCH) return 0;
 #endif
 #ifdef BM_SNES_STATS
-    // How many frames of the screen 64 frames of the game take (64: full speed), on the
-    // debug console of an emulator.
-    static uint32_t s_last;
+    // How many frames of the screen 64 frames of the game take (64: full speed), and the
+    // highest and the average load of a frame in lines (160 lines of picture and 68 of blank
+    // make 228; past 228 a frame was missed), on the debug console of an emulator.
+    static uint32_t s_last, s_lines, s_peak;
+    uint32_t lines = (uint32_t)(bmHalVideoLine() + 228 - 160) % 228;
+    if (videoFrame - s_lastVideo > 1) lines += 228;   // the frame took longer than one
+    s_lastVideo = videoFrame;
+    s_lines += lines;
+#ifdef BM_SNES_SPIKES
+    // The load of each frame from game frame 160 on, in lines: the blanks since this frame's
+    // started times 228 plus the line now; printed in one go.
+    static uint16_t s_load[48];
+    uint16_t blanks = (uint16_t)(snes_frame_count() - (uint16_t)videoFrame);
+    if (s_game.frame >= 160 && s_game.frame < 208)
+      s_load[s_game.frame - 160] = (uint16_t)(blanks * 228u + (bmHalVideoLine() + 228u - 160u) % 228u);
+    if (s_game.frame == 208)
+      for (uint8_t k = 0; k < 48; k++) printf("  game frame %u: %u lines\n", (unsigned)(160 + k), (unsigned)s_load[k]);
+#endif
+    if (lines > s_peak) s_peak = lines;
     if ((s_game.frame & 63) == 0)
     {
-      printf("frame %lu: 64 in %lu, x %ld\n", (unsigned long)s_game.frame,
-             (unsigned long)(videoFrame - s_last), (long)(s_game.player.x >> 8));
+      printf("frame %lu: 64 in %lu, load peak %lu average %lu, x %ld\n", (unsigned long)s_game.frame,
+             (unsigned long)(videoFrame - s_last), (unsigned long)s_peak, (unsigned long)(s_lines / 64),
+             (long)(s_game.player.x >> 8));
       s_last = videoFrame;
+      s_lines = s_peak = 0;
     }
 #else
     (void)videoFrame;

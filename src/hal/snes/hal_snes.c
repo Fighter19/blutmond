@@ -107,9 +107,18 @@ void bmHalLineTableSet(uint32_t slot, uint16_t reg, const uint16_t *pValues)
   (void)pValues;
 }
 
+// The line the PPU draws, mapped to the GBA's numbering that the engine expects: the picture
+// is lines 32 to 191 of the SNES's (video_snes.c), which become 0 to 159; the lines after it
+// and the vertical blank follow, up to 227.
 uint16_t bmHalVideoLine(void)
 {
-  return 0;
+  (void)REG_SLHV;                       // latches the counters
+  uint16_t line = REG_OPVCT;
+  line = (uint16_t)(line | ((REG_OPVCT & 1) << 8));
+  (void)REG_STAT78;                     // resets the read order of OPHCT and OPVCT
+  // 262 lines; the picture starts at line 32.
+  uint16_t gba = (uint16_t)((line + 262 - 32) % 262);
+  return (uint16_t)((uint32_t)gba * 228 / 262);
 }
 
 uint32_t bmHalCycles(void)

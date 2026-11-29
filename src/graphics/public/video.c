@@ -161,6 +161,19 @@ BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEn
   return BM_SUCCESS;
 }
 
+BmResult bmMapLoadColumn(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEntries, uint32_t count)
+{
+  if (screenBlock > 31 || pEntries == NULL || firstEntry >= 32 * 32 || count > 32u - firstEntry / 32u)
+  {
+    return BM_ERROR_INVALID_ARGUMENT;
+  }
+  for (uint32_t i = 0; i < count; i++)
+  {
+    bmMapLoad(screenBlock, (uint16_t)(firstEntry + 32 * i), &pEntries[i], 1);
+  }
+  return BM_SUCCESS;
+}
+
 BmResult bmSpriteSet(uint8_t index, const BmSprite *pSprite)
 {
   if (index >= BM_SPRITE_COUNT || pSprite == NULL || pSprite->shape > BM_SPRITE_TALL || pSprite->size > 3 ||

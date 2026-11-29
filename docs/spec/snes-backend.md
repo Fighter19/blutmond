@@ -34,16 +34,18 @@ SNES's layout, 8 palette banks, two 16-colour layers.
 | palette banks | 8 for backgrounds, 8 for sprites (a bank number counts modulo 8) |
 | scroll, OAM | kept in RAM and written in the vertical blank |
 | map entries | queued in RAM (2048) and written in the vertical blank; more than 128 in a frame switch the screen off for that frame. `bmMapLoad` touches no hardware register, so that the loops that call it can be optimized |
+| map columns (`bmMapLoadColumn`) | one DMA transfer each in the vertical blank, with the address stepping by 32 words (up to 8 a frame, more become cells) |
 | line scroll (`bmBgSetLineScrollX`) | not yet |
 
 Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
 
 ## 3. What is missing
 
-- **Speed.** Standing still the game runs at full speed (60 frames a second). While the map
-  scrolls, about 56: a frame that brings in a new column of the map (44 cells for two layers)
-  takes some 0.35 of a frame more than one that does not, and with the player moving that is
-  more than a frame. `snesrun --profile` and `snesprof` show where the time goes.
+- **Speed.** Full speed (60 frames a second) standing still and while the map scrolls, in the
+  emulator. The worst frame of the scrolling test, where both layers bring in a column, takes
+  214 of 228 lines; the average is 153. A build with `-DBM_SNES_STATS` prints the load every
+  64 frames (that frame then misses its blank), `-DBM_SNES_SPIKES` the load of each frame
+  from game frame 160 to 207. `snesrun --profile` and `snesprof` show where the time goes.
 - **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - **Save memory**, the live link, the debugger: stubs.
@@ -63,8 +65,11 @@ every 8 frames. It found the one difference of the 16-bit int so far (see below)
 - `actors.c`: the anchor of a scripted object was multiplied by 256 in `int`. With 16 bits,
   a door at x = 1016 came out at x = 248, and the player went through it from the other end
   of the room.
-- `room.c`: the cells of a column or a row are read with a running offset into the map, with
-  the layer's fields read once, instead of a multiplication per cell.
+- `room.c`: a column is read into a buffer, with a pointer stepping down the map over the rows
+  that are in the room, and written with `bmMapLoadColumn`; a row is written in up to three
+  runs with `bmMapLoad`. `bmMapLoadColumn` is new in the video API; on the GBA and the PC it
+  writes the cells one by one, as before.
+- `bmHalVideoLine` on the SNES reads the PPU's line counter.
 
 The compiler has a 16-bit `int`. The engine's fixed-width types made that a non-event, with
 one thing to remember: `32 * 1024` is an overflow there.
