@@ -1291,19 +1291,40 @@ extern uint16_t bm_snes_cgram[256];   // (hal_snes.c)
 #define TEST_ADDRESS 0x7FC0u
 static uint16_t s_testSave[TEST_WORDS], s_testPattern[TEST_WORDS], s_testRead[TEST_WORDS + 1];
 static uint8_t s_readTwice = 1;   // the first word read comes twice (as bsnes has it): found by testRead
-static char s_testName[24];
+static char s_testName[22];
 
-// "text" and a number into s_testName.
-static const char *testName(const char *text, uint16_t number)
+// Builds a test's name in s_testName: text, numbers, characters (testPut*).
+static uint8_t s_testAt;
+static void testPutText(const char *text)
 {
-  uint8_t n = 0;
-  while (*text && n < 16) s_testName[n++] = *text++;
+  while (*text && s_testAt < sizeof(s_testName) - 1) s_testName[s_testAt++] = *text++;
+  s_testName[s_testAt] = 0;
+}
+static void testPutNumber(uint16_t number)
+{
   char digits[6];
   uint8_t d = 0;
   do digits[d++] = (char)('0' + number % 10); while ((number /= 10) != 0 && d < 5);
-  while (d) s_testName[n++] = digits[--d];
-  s_testName[n] = 0;
-  return s_testName;
+  while (d && s_testAt < sizeof(s_testName) - 1) s_testName[s_testAt++] = digits[--d];
+  s_testName[s_testAt] = 0;
+}
+
+// What was read back: the first word that is not the pattern, and what it is: o the old
+// contents (not written), s a neighbour's word of the pattern (shifted), x something else.
+static void testPutWrong(void)
+{
+  for (uint16_t i = 0; i < TEST_WORDS; i++)
+  {
+    if (s_testRead[i] == s_testPattern[i]) continue;
+    testPutText(" @");
+    testPutNumber(i);
+    uint16_t v = s_testRead[i];
+    char kind[2] = { 'x', 0 };
+    if (v == s_testSave[i]) kind[0] = 'o';
+    else if ((i > 0 && v == s_testPattern[i - 1]) || (i + 1 < TEST_WORDS && v == s_testPattern[i + 1])) kind[0] = 's';
+    testPutText(kind);
+    return;
+  }
 }
 
 static void vramReadRaw(uint16_t address, uint16_t *out, uint16_t n)
@@ -1353,20 +1374,35 @@ static int32_t testRead(const char **pName)
   snes_wait_vblank();
   REG_HDMAEN = 0;   // (in the vertical blank: see blank())
   REG_INIDISP = 0x80;
-  vramReadRaw(TEST_ADDRESS, s_testSave, TEST_WORDS);
+  vramRead(TEST_ADDRESS, s_testSave, TEST_WORDS);
   snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
-  vramReadRaw(TEST_ADDRESS, s_testRead, TEST_WORDS + 1);
   int32_t once = 0, twice = 0;
+  vramReadRaw(TEST_ADDRESS, s_testRead, TEST_WORDS + 1);
   for (uint16_t i = 0; i < TEST_WORDS; i++)
   {
     once += s_testRead[i] != s_testPattern[i];
     twice += s_testRead[i == 0 ? 0 : i + 1] != s_testPattern[i];
   }
-  snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);   // (as it was read: close enough)
+  // Only a reading without a wrong word says how it reads (else as bsnes: the first twice).
+  if (twice == 0) s_readTwice = 1;
+  else if (once == 0) s_readTwice = 0;
+  s_testAt = 0;
+  testPutText(s_readTwice ? "read 2x" : "read 1x");
+  int32_t bad = once < twice ? once : twice;
+  if (bad != 0)
+  {
+    for (uint16_t i = 0; i < TEST_WORDS; i++) s_testRead[i] = s_testRead[!s_readTwice || i == 0 ? i : i + 1];
+    testPutWrong();
+    snes_wait_vblank();
+    REG_INIDISP = 0x80;
+    vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
+    testPutText(" r");
+    testPutNumber((uint16_t)countBad());
+  }
+  snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);
   testDone();
-  s_readTwice = twice <= once;
-  *pName = s_readTwice ? "VRAM read, 1st twice" : "VRAM read, plain";
-  return once < twice ? once : twice;
+  *pName = s_testName;
+  return bad;
 }
 
 // Mode 0: in the vertical blank, right after it starts; 1: ten lines into it; 2: in it with
@@ -1403,6 +1439,20 @@ static int32_t testVram(uint8_t mode, uint16_t *pLine)
   REG_INIDISP = 0x80;
   vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
   int32_t bad = countBad();
+  // The name: l the line the write started on; r how many words a second reading, a frame
+  // later, finds wrong (0 while the first did: the reading was wrong, not the writing); the
+  // first wrong word (testPutWrong).
+  testPutText(" l");
+  testPutNumber(*pLine);
+  if (bad != 0)
+  {
+    testPutWrong();
+    snes_wait_vblank();
+    REG_INIDISP = 0x80;
+    vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
+    testPutText(" r");
+    testPutNumber((uint16_t)countBad());
+  }
   snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);
   testDone();
   return bad;
@@ -1444,11 +1494,11 @@ bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
     *pFailed = 0;
     return true;
   case 1: *pFailed = testRead(pName); return true;
-  case 2: *pFailed = testVram(0, &line); *pName = testName("VRAM vblank l", line); return true;
-  case 3: *pFailed = testVram(1, &line); *pName = testName("VRAM vblank+10 l", line); return true;
-  case 4: *pFailed = testVram(2, &line); *pName = testName("VRAM vbl. off l", line); return true;
-  case 5: *pFailed = testVram(3, &line); *pName = testName("VRAM off now l", line); return true;
-  case 6: *pFailed = testVram(4, &line); *pName = testName("VRAM off +1 l", line); return true;
+  case 2: s_testAt = 0; testPutText("vbl"); *pFailed = testVram(0, &line); *pName = s_testName; return true;
+  case 3: s_testAt = 0; testPutText("vbl+10"); *pFailed = testVram(1, &line); *pName = s_testName; return true;
+  case 4: s_testAt = 0; testPutText("vbl off"); *pFailed = testVram(2, &line); *pName = s_testName; return true;
+  case 5: s_testAt = 0; testPutText("off now"); *pFailed = testVram(3, &line); *pName = s_testName; return true;
+  case 6: s_testAt = 0; testPutText("off +1"); *pFailed = testVram(4, &line); *pName = s_testName; return true;
   case 7: *pName = "CGRAM"; *pFailed = testCgram(); return true;
   default: return false;
   }
