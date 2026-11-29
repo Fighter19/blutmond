@@ -40,7 +40,11 @@
 // Map cells a frame can bring in (both layers of a room shown at once are 2 x 32 x 22), and
 // those a vertical blank has time for.
 #define MAP_QUEUE 2048
-#define MAP_QUEUE_VBLANK 128
+#define MAP_RUNS 96
+// What the vertical blank has time for: cells (two bytes of DMA each) and runs (one DMA
+// transfer each).
+#define MAP_QUEUE_VBLANK 512
+#define MAP_RUNS_VBLANK 24
 #define OAM_SPRITES 128
 
 static uint8_t s_oam[OAM_SPRITES * 4 + OAM_SPRITES / 4] BM_EWRAM_BSS;
@@ -64,9 +68,12 @@ static uint16_t s_scrollX[BM_BG_COUNT], s_scrollY[BM_BG_COUNT];
 static bool s_scrollDirty;
 
 // Map cells waiting for the vertical blank: word address and value.
-static uint16_t s_queueAddress[MAP_QUEUE] BM_EWRAM_BSS;
+// The cells in runs of neighbouring addresses (a row of a room's map is one), each written
+// with one DMA transfer.
 static uint16_t s_queueValue[MAP_QUEUE] BM_EWRAM_BSS;
 static uint16_t s_queued;
+static uint16_t s_runAddress[MAP_RUNS], s_runStart[MAP_RUNS], s_runCount[MAP_RUNS];
+static uint8_t s_runs;
 
 // Columns of map cells waiting for the vertical blank, each written with one DMA transfer
 // with the address stepping by 32 words. They are older than any cell in the queue above:
@@ -76,6 +83,10 @@ static uint16_t s_columnAddress[COLUMN_JOBS];
 static uint8_t s_columnCount[COLUMN_JOBS];
 static uint16_t s_columnData[COLUMN_JOBS][32] BM_EWRAM_BSS;
 static uint8_t s_columns;
+
+// Frames whose vertical blank work ran into the picture, and the latest line it ended on
+// (262 and up: the next frame's lines).
+uint16_t bm_snes_vblank_overruns, bm_snes_vblank_last;
 
 // hal_snes.c: the colours written since the last time, to palette memory.
 void bm_snes_palette_flush(void);
@@ -114,12 +125,19 @@ static void flushColumns(void)
 
 static void flushQueue(void)
 {
-  for (uint16_t i = 0; i < s_queued; i++)
+  for (uint8_t r = 0; r < s_runs; r++)
   {
-    REG_VMADD = s_queueAddress[i];
-    REG_VMDATA = s_queueValue[i];
+    uint32_t source = (uint32_t)(uintptr_t)&s_queueValue[s_runStart[r]];
+    REG_VMADD = s_runAddress[r];
+    REG_DMAP(0) = 0x01;
+    REG_BBAD(0) = 0x18;
+    REG_A1T(0) = (uint16_t)source;
+    REG_A1B(0) = (uint8_t)(source >> 16);
+    REG_DAS(0) = (uint16_t)(s_runCount[r] * 2u);
+    REG_MDMAEN = 0x01;
   }
   s_queued = 0;
+  s_runs = 0;
 }
 
 static void blank(void)
@@ -183,6 +201,7 @@ void bmVideoInit(void)
   s_spritesOn = false;
   s_scrollDirty = true;
   s_queued = 0;
+  s_runs = 0;
   s_columns = 0;
   snes_enable_vblank();
 }
@@ -332,7 +351,7 @@ static void convertTile(const uint8_t *pIn, uint8_t *pOut)
 // background tiles are.
 #define OBJ_STAGE 2048
 #define OBJ_JOBS 24
-#define OBJ_BUDGET 4096
+#define OBJ_BUDGET 3072
 static uint8_t s_objStage[OBJ_STAGE] BM_EWRAM_BSS;
 static uint16_t s_objStaged, s_objBytes;
 static uint32_t s_objJobSource[OBJ_JOBS];
@@ -428,12 +447,14 @@ static bool queueColumnsAsCells(void)
   for (uint8_t j = 0; j < s_columns; j++)
   {
     uint8_t n = s_columnCount[j];
-    if (n > MAP_QUEUE - s_queued) return false;
+    if (n > MAP_QUEUE - s_queued || n > MAP_RUNS - s_runs) return false;
     for (uint8_t i = 0; i < n; i++)
     {
-      s_queueAddress[s_queued] = (uint16_t)(s_columnAddress[j] + 32u * i);
-      s_queueValue[s_queued] = s_columnData[j][i];
-      s_queued++;
+      uint8_t r = s_runs++;
+      s_runAddress[r] = (uint16_t)(s_columnAddress[j] + 32u * i);
+      s_runStart[r] = s_queued;
+      s_runCount[r] = 1;
+      s_queueValue[s_queued++] = s_columnData[j][i];
     }
   }
   s_columns = 0;
@@ -475,7 +496,9 @@ BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEn
   uint16_t n = (uint16_t)count;
   if (s_columns != 0 && !queueColumnsAsCells()) blank();   // (writes the columns and cells)
   uint16_t queued = s_queued;
-  if (n > MAP_QUEUE - queued || s_blanked)
+  // A run of its own, unless it goes on from the last one.
+  bool joins = s_runs != 0 && s_runAddress[s_runs - 1] + s_runCount[s_runs - 1] == address;
+  if (n > MAP_QUEUE - queued || s_blanked || (!joins && s_runs == MAP_RUNS))
   {
     // More than a frame should bring (a room shown anew, with the UI's map): the screen goes
     // off for this frame, and the cells are written now.
@@ -485,13 +508,16 @@ BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEn
     for (uint16_t i = 0; i < n; i++) REG_VMDATA = pEntries[i];
     return BM_SUCCESS;
   }
-  for (uint16_t i = 0; i < n; i++)
+  if (joins) s_runCount[s_runs - 1] = (uint16_t)(s_runCount[s_runs - 1] + n);
+  else
   {
-    s_queueAddress[queued] = (uint16_t)(address + i);
-    s_queueValue[queued] = pEntries[i];
-    queued++;
+    uint8_t r = s_runs++;
+    s_runAddress[r] = address;
+    s_runStart[r] = queued;
+    s_runCount[r] = n;
   }
-  s_queued = queued;
+  for (uint16_t i = 0; i < n; i++) s_queueValue[queued + i] = pEntries[i];
+  s_queued = (uint16_t)(queued + n);
   return BM_SUCCESS;
 }
 
@@ -526,7 +552,8 @@ void bmSpriteHide(uint8_t index)
 static const uint8_t s_tilesWide[3][4] = { { 1, 2, 4, 8 }, { 2, 4, 4, 8 }, { 1, 1, 2, 4 } };
 static const uint8_t s_tilesHigh[3][4] = { { 1, 2, 4, 8 }, { 1, 1, 2, 4 }, { 2, 4, 4, 8 } };
 
-// Builds the hardware sprites from the sprites of the API.
+// Builds the hardware sprites from the sprites of the API: each tile of a sprite is an 8x8
+// one. (Tile numbers and places step from tile to tile; two bytes are stored at a time.)
 static void buildOam(void)
 {
   uint8_t used = 0;
@@ -538,30 +565,30 @@ static void buildOam(void)
     uint8_t wide = s_tilesWide[s->shape][s->size], high = s_tilesHigh[s->shape][s->size];
     // An affine sprite's box is twice its size around its centre; there are no rotated or
     // scaled sprites here, so it is drawn as it is, at that centre.
-    int16_t sx = s->x, sy = s->y;
+    int16_t sx = (int16_t)(s->x + OFFSET_X), sy = (int16_t)(s->y + OFFSET_Y);
     if (s->affine != 0)
     {
       sx = (int16_t)(sx + wide * 4);
       sy = (int16_t)(sy + high * 4);
     }
-    uint8_t attributes = (uint8_t)((s->vflip ? 0x80 : 0) | (s->hflip ? 0x40 : 0) | ((3 - s->priority) << 4) |
-                                   ((7 - (s->paletteBank & 7)) << 1));
-    for (uint8_t ty = 0; ty < high && used < OAM_SPRITES; ty++)
+    if (sx <= -8 * (int16_t)wide || sx >= 256 || sy <= -8 * (int16_t)high || sy >= 224) continue;
+    uint16_t attributes = (uint16_t)(((s->vflip ? 0x80 : 0) | (s->hflip ? 0x40 : 0) | ((3 - s->priority) << 4) |
+                                      ((7 - (s->paletteBank & 7)) << 1)) << 8);
+    int16_t rowStep = s->vflip ? -(int16_t)wide : (int16_t)wide, tileStep = s->hflip ? -1 : 1;
+    uint16_t rowTile = (uint16_t)(s->tile + (s->vflip ? (high - 1) * wide : 0) + (s->hflip ? wide - 1 : 0));
+    int16_t y = sy;
+    for (uint8_t ty = 0; ty < high; ty++, y = (int16_t)(y + 8), rowTile = (uint16_t)(rowTile + rowStep))
     {
-      int16_t y = (int16_t)(sy + OFFSET_Y + ty * 8);
       if (y <= -8 || y >= 224) continue;
-      uint8_t row = s->vflip ? (uint8_t)(high - 1 - ty) : ty;
-      for (uint8_t tx = 0; tx < wide && used < OAM_SPRITES; tx++)
+      int16_t x = sx;
+      uint16_t tile = rowTile;
+      for (uint8_t tx = 0; tx < wide; tx++, x = (int16_t)(x + 8), tile = (uint16_t)(tile + tileStep))
       {
-        int16_t x = (int16_t)(sx + OFFSET_X + tx * 8);
         if (x <= -8 || x >= 256) continue;
-        uint8_t column = s->hflip ? (uint8_t)(wide - 1 - tx) : tx;
-        uint16_t tile = (uint16_t)(s->tile + row * wide + column);
-        uint8_t *o = &s_oam[used * 4];
-        o[0] = (uint8_t)x;
-        o[1] = (uint8_t)y;
-        o[2] = (uint8_t)tile;
-        o[3] = (uint8_t)(attributes | ((tile >> 8) & 1));
+        if (used == OAM_SPRITES) break;
+        uint16_t *o = (uint16_t *)&s_oam[used * 4];
+        o[0] = (uint16_t)((uint8_t)x | (uint16_t)y << 8);
+        o[1] = (uint16_t)(attributes | (tile & 0x1FF));
         if (x < 0) s_oam[OAM_SPRITES * 4 + (used >> 2)] |= (uint8_t)(1 << ((used & 3) * 2));
         used++;
       }
@@ -893,7 +920,7 @@ uint32_t bmVideoWaitFrame(void)
 {
   // More map cells than the vertical blank has time for: write them now, with the screen off
   // until the next frame.
-  if (s_queued > MAP_QUEUE_VBLANK)
+  if (s_queued > MAP_QUEUE_VBLANK || s_runs > MAP_RUNS_VBLANK)
   {
     blank();
     REG_VMAIN = 0x80;
@@ -942,11 +969,22 @@ uint32_t bmVideoWaitFrame(void)
   flushColumns();
   flushObjTiles();
   bm_snes_palette_flush();
+  bool s_wasBlanked = s_blanked;
   if (s_blanked)
   {
     s_blanked = false;
     REG_INIDISP = 0x00;
   }
   startHdma();
+  {
+    // Where the vertical blank's work ended: past line 261 (into the next picture) the PPU
+    // would have ignored some of it on a console. Counted for BM_SNES_STATS.
+    (void)REG_SLHV;
+    uint16_t line = REG_OPVCT;
+    line = (uint16_t)(line | ((REG_OPVCT & 1) << 8));
+    (void)REG_STAT78;
+    if (line < 200 && !s_wasBlanked) bm_snes_vblank_overruns++;
+    if (line < 200 || line > bm_snes_vblank_last) bm_snes_vblank_last = line < 200 ? (uint16_t)(line + 262) : line;
+  }
   return frame;
 }

@@ -23,6 +23,15 @@ extern const uint8_t bm_embedded_pack[], bm_embedded_pack_end[];
 #endif
 
 static BmPack s_pack;
+
+// A checksum (FNV-1a) of everything printed, printed last: what a runner that only sees the
+// end of the output compares (other emulators: snes-dk's retrorun).
+static uint32_t s_sum = 2166136261u;
+static void sum(const char *text)
+{
+  for (; *text; text++) s_sum = (s_sum ^ (uint8_t)*text) * 16777619u;
+}
+#define OUT(...) do { char line_[96]; snprintf(line_, sizeof line_, __VA_ARGS__); sum(line_); printf("%s", line_); } while (0)
 static BmGame s_game BM_EWRAM_BSS;
 static BmAutopilot s_pilot;
 
@@ -59,14 +68,15 @@ int main(int argc, char **argv)
     bmGameFrame(&s_game, keys);
     if (frame % 8 == 0)
     {
-      printf("%lu p %ld %ld %ld %ld r %lu d %lu", (unsigned long)frame, (long)s_game.player.x,
+      OUT("%lu p %ld %ld %ld %ld r %lu d %lu", (unsigned long)frame, (long)s_game.player.x,
              (long)s_game.player.y, (long)s_game.player.vx, (long)s_game.player.vy,
              (unsigned long)s_game.roomIndex, (unsigned long)s_game.deaths);
       for (uint8_t k = 0; k < s_game.actors.count; k++)
-        printf(" a %ld %ld %u", (long)s_game.actors.x[k], (long)s_game.actors.y[k],
+        OUT(" a %ld %ld %u", (long)s_game.actors.x[k], (long)s_game.actors.y[k],
                (unsigned)s_game.actors.hidden[k]);
-      printf("\n");
+      OUT("\n");
     }
   }
+  printf("checksum %08lx\n", (unsigned long)s_sum);
   return 0;
 }

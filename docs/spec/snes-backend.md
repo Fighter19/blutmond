@@ -41,7 +41,7 @@ since pointer arithmetic stays within a bank.
 | palette writes | into a copy in RAM, which the vertical blank copies by DMA (the light changes colours every frame) |
 | sprite tiles | 512 (the hardware's most). The player's sheets are streamed: only the frame shown is in sprite memory (`bmSpriteSheetStream`), copied by DMA from the ROM; the rest of sprite memory is the room's |
 | scroll, OAM | kept in RAM and written in the vertical blank |
-| map entries | queued in RAM (2048) and written in the vertical blank; more than 128 in a frame switch the screen off for that frame, as does a queue that is full. `bmMapLoad` touches no hardware register, so that the loops that call it can be optimized |
+| map entries | queued in RAM (2048) in runs of neighbouring cells, a DMA transfer each in the vertical blank; more than 512 cells or 24 runs in a frame switch the screen off for that frame, as does a queue that is full. `bmMapLoad` touches no hardware register, so that the loops that call it can be optimized |
 | map columns (`bmMapLoadColumn`) | one DMA transfer each in the vertical blank, with the address stepping by 32 words (up to 8 a frame, more become cells) |
 | picture rows | SNES lines 33 to 192; an HDMA table on the brightness keeps the lines above and below dark |
 | line tables | scroll registers: HDMA channels 4-6, a table built during the frame into the half not shown; WIN0H: window 1's table; BLDY: the brightness table (a darkening of the whole picture) or one grey for all; BLDALPHA: not there |
@@ -82,6 +82,23 @@ Sprites are lit by the direction they face, as on the GBA.
   sprite memory every frame trying).
 
 ## 5. Checking the build
+
+### Other emulators
+
+`tools/check_snes_emulators.sh` (after `tools/check_snes_trace.sh`) runs the build in
+snes9x and bsnes-mercury (accuracy), as libretro cores through snes-dk's `retrorun`: the
+trace's checksum over 4000 frames of play must be the PC's, and the game must run (a
+picture of each in `build-snes/emu_<core>.ppm`). Both agree with the PC; so does snes-dk's
+emulator with RAM not cleared at power-on (`--ram-fill 0xff`). Pictures of the rural street,
+the torch hall, the spotlight, the wave and the scrolling test room look the same in
+LakeSnes, snes9x, bsnes-mercury and Mednafen (snes_faust; run by hand: it records a video
+with `-qtrecord`). MAME needs the sound processor's boot ROM, which is not free.
+
+The vertical blank's work (sprites, palette, map cells, sprite tiles) has to end before the
+picture starts, or a console ignores what comes after: map cells go in runs, a DMA transfer
+each, and a build with `-DBM_SNES_STATS` prints the line the work ended on (at most 254 of
+262 while the map scrolls) and how many frames ran over.
+
 
 `tools/check_snes_trace.sh` plays the test level on the PC and on the SNES (in the emulator of
 snes-dk) with the same buttons and compares the state of the player and the scripted objects

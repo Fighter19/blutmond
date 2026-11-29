@@ -22,7 +22,7 @@ $out/trace_host $out/pack.bmpk > $out/trace_host.txt
   $out/scripts.c tests/snes_trace.c apps/game/autopilot.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
   src/core/public/*.c src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c \
   src/graphics/public/backdrop.c src/graphics/public/tilemap.c src/graphics/public/color.c -o $out/trace.sfc
-"$sdk/bin/snesrun" --frames 100000 $out/trace.sfc > $out/trace_snes.txt
+"$sdk/bin/snesrun" --frames 100000 --ram-fill 0xff $out/trace.sfc > $out/trace_snes.txt   # (RAM as a console: not cleared)
 
 if cmp -s $out/trace_host.txt $out/trace_snes.txt; then
   echo "the same on the PC and the SNES ($(wc -l < $out/trace_host.txt) samples)"
