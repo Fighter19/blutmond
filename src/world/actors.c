@@ -490,8 +490,9 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
     const BmObjectView *v = &g->objects[o];
     a->object[n] = (uint8_t)o;
     // The anchor: a point as it is, a rectangle at its bottom centre.
-    a->homeX[n] = BM_FIX(v->x + v->w / 2);
-    a->homeY[n] = BM_FIX(v->y + v->h);
+    // In 32 bits: with a 16-bit int (the SNES) the sum would be multiplied in 16.
+    a->homeX[n] = BM_FIX((int32_t)v->x + v->w / 2);
+    a->homeY[n] = BM_FIX((int32_t)v->y + v->h);
     uint16_t spriteId = bmVmClassSprite(&a->module, (uint16_t)cls);
     a->sheet[n] = sheetNamed(g, spriteId != BM_VM_NONE ? bmPackString(g->pPack, spriteId) : v->className);
     if (!fresh && (n >= a->count || a->classIndex[n] != (uint16_t)cls)) fresh = true;  // not the room the state was made in

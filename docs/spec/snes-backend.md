@@ -33,7 +33,7 @@ SNES's layout, 8 palette banks, two 16-colour layers.
 | a sprite | 8x8 hardware sprites, one per tile, so that a sprite's tiles are numbered one after the other as with the GBA's 1D mapping |
 | palette banks | 8 for backgrounds, 8 for sprites (a bank number counts modulo 8) |
 | scroll, OAM | kept in RAM and written in the vertical blank |
-| map entries | queued and written in the vertical blank (128 a frame); more than that, or tiles, switch the screen off until the next frame |
+| map entries | queued in RAM (2048) and written in the vertical blank; more than 128 in a frame switch the screen off for that frame. `bmMapLoad` touches no hardware register, so that the loops that call it can be optimized |
 | line scroll (`bmBgSetLineScrollX`) | not yet |
 
 Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
@@ -41,20 +41,30 @@ Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
 ## 3. What is missing
 
 - **Speed.** Standing still the game runs at full speed (60 frames a second). While the map
-  scrolls it misses the vertical blank in about one frame of three (64 frames of the game
-  take 88 of the screen). `snesrun --profile` and `snesprof` show where the time goes: the
-  32-bit positions, the collision checks on them, and the map cells that scrolling brings
-  in. The build uses `-O3 -flto`, which is a fifth of the speed.
+  scrolls, about 56: a frame that brings in a new column of the map (44 cells for two layers)
+  takes some 0.35 of a frame more than one that does not, and with the player moving that is
+  more than a frame. `snesrun --profile` and `snesprof` show where the time goes.
 - **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - **Save memory**, the live link, the debugger: stubs.
 - The third background layer (4 colours on the SNES) and line scroll.
+
+## 4. Checking the build
+
+`tools/check_snes_trace.sh` plays the test level on the PC and on the SNES (in the emulator of
+snes-dk) with the same buttons and compares the state of the player and the scripted objects
+every 8 frames. It found the one difference of the 16-bit int so far (see below).
 
 ## 4. What it took in the engine
 
 - `shared.h`: `BM_PLATFORM_SNES` puts the large tables into the second bank of RAM.
 - `floorDiv` in `collision.c` and `body.c` shifts for the cell sizes 8 and 16 instead of
   dividing.
+- `actors.c`: the anchor of a scripted object was multiplied by 256 in `int`. With 16 bits,
+  a door at x = 1016 came out at x = 248, and the player went through it from the other end
+  of the room.
+- `room.c`: the cells of a column or a row are read with a running offset into the map, with
+  the layer's fields read once, instead of a multiplication per cell.
 
 The compiler has a 16-bit `int`. The engine's fixed-width types made that a non-event, with
 one thing to remember: `32 * 1024` is an overflow there.

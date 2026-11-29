@@ -11,9 +11,12 @@
 //     priorities.
 //   - The picture is the GBA's 240x160, centred on the SNES's 256x224: windows cut the sides
 //     off, a line table on the brightness the top and the bottom.
-//   - Video memory can only be written while the picture is not drawn. Small changes (the
-//     map cells that scrolling brings in) wait in a queue for the vertical blank; anything
-//     larger switches the screen off until the next frame.
+//   - Video memory can only be written while the picture is not drawn. Map cells wait in a
+//     queue in RAM, which the vertical blank writes; when there are more than the blank has
+//     time for (a room being shown), the screen goes off for a frame. bmMapLoad itself
+//     touches no hardware register: it is called for every cell of a map column, and a
+//     volatile access in that loop would keep the compiler from keeping anything in
+//     registers across it. Tiles are larger and switch the screen off at once.
 //   - The video memory of the GBA as the API sees it (char blocks, screen blocks, sprite
 //     tiles) is laid into the SNES's 64 KB:
 //       char blocks 0-1      0x0000-0x7FFF   1024 tiles
@@ -33,7 +36,10 @@
 #define OFFSET_X 8
 #define OFFSET_Y 32
 
-#define MAP_QUEUE 128
+// Map cells a frame can bring in (both layers of a room shown at once are 2 x 32 x 22), and
+// those a vertical blank has time for.
+#define MAP_QUEUE 2048
+#define MAP_QUEUE_VBLANK 128
 #define OAM_SPRITES 128
 
 static uint8_t s_oam[OAM_SPRITES * 4 + OAM_SPRITES / 4] BM_EWRAM_BSS;
@@ -60,6 +66,10 @@ static bool s_scrollDirty;
 static uint16_t s_queueAddress[MAP_QUEUE] BM_EWRAM_BSS;
 static uint16_t s_queueValue[MAP_QUEUE] BM_EWRAM_BSS;
 static uint16_t s_queued;
+// Set when cells did not fit into the queue (an engine that writes more in a frame than it
+// should). A flag rather than a count: the compiler would merge two counters' increments
+// into one store through a pointer chosen at run time, which costs on this processor.
+bool bm_snes_map_lost;
 
 // The screen is off until the next frame, so video memory can be written right away.
 static bool s_blanked;
@@ -300,19 +310,19 @@ BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEn
   }
   uint16_t address = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
   uint16_t n = (uint16_t)count;
-  if (!s_blanked && s_queued + n > MAP_QUEUE) blank();
-  if (s_blanked)
+  uint16_t queued = s_queued;
+  if (n > MAP_QUEUE - queued)
   {
-    REG_VMADD = address;
-    for (uint16_t i = 0; i < n; i++) REG_VMDATA = pEntries[i];
-    return BM_SUCCESS;
+    bm_snes_map_lost = true;
+    return BM_ERROR_OUT_OF_MEMORY;
   }
   for (uint16_t i = 0; i < n; i++)
   {
-    s_queueAddress[s_queued] = (uint16_t)(address + i);
-    s_queueValue[s_queued] = pEntries[i];
-    s_queued++;
+    s_queueAddress[queued] = (uint16_t)(address + i);
+    s_queueValue[queued] = pEntries[i];
+    queued++;
   }
+  s_queued = queued;
   return BM_SUCCESS;
 }
 
@@ -391,6 +401,14 @@ static void buildOam(void)
 
 uint32_t bmVideoWaitFrame(void)
 {
+  // More map cells than the vertical blank has time for: write them now, with the screen off
+  // until the next frame.
+  if (s_queued > MAP_QUEUE_VBLANK)
+  {
+    blank();
+    REG_VMAIN = 0x80;
+    flushQueue();
+  }
   bool sprites = s_spritesDirty;
   if (sprites)
   {

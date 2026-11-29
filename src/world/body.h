@@ -10,6 +10,8 @@
 #include "collision.h"
 
 typedef int32_t bm_fix;
+// For an integer `v` that is narrower than 32 bits, cast it first: where int has 16 bits (the
+// SNES) the multiplication is done in int.
 #define BM_FIX(v) ((bm_fix)((v) * 256))
 #define BM_FIX_INT(f) ((int32_t)((f) >> 8))
 
