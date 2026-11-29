@@ -136,7 +136,7 @@ static void flushColumns(void)
     REG_A1T(0) = (uint16_t)source;
     REG_A1B(0) = (uint8_t)(source >> 16);
     REG_DAS(0) = (uint16_t)(s_columnCount[j] * 2u);
-    REG_MDMAEN = 0x01;
+    snes_dma_run(0);
   }
   s_columns = 0;
   REG_VMAIN = 0x80;
@@ -153,7 +153,7 @@ static void flushQueue(void)
     REG_A1T(0) = (uint16_t)source;
     REG_A1B(0) = (uint8_t)(source >> 16);
     REG_DAS(0) = (uint16_t)(s_runCount[r] * 2u);
-    REG_MDMAEN = 0x01;
+    snes_dma_run(0);
   }
   s_queued = 0;
   s_runs = 0;
@@ -433,7 +433,7 @@ static void flushObjTiles(void)
     REG_A1T(0) = (uint16_t)source;
     REG_A1B(0) = (uint8_t)(source >> 16);
     REG_DAS(0) = s_objJobSize[j];
-    REG_MDMAEN = 0x01;
+    snes_dma_run(0);
   }
   s_objJobs = 0;
   s_objStaged = 0;
@@ -1237,7 +1237,7 @@ uint32_t bmVideoWaitFrame(void)
     REG_A1T(0) = (uint16_t)(uintptr_t)s_oam;
     REG_A1B(0) = (uint8_t)((uintptr_t)s_oam >> 16);
     REG_DAS(0) = sizeof(s_oam);
-    REG_MDMAEN = 0x01;
+    snes_dma_run(0);
   }
   if (s_scrollDirty)
   {
@@ -1407,6 +1407,8 @@ static int32_t testRead(const char **pName)
 
 // The test's write: by DMA on channel `channel` (0: as the game writes), or (channel 8) by the
 // CPU, a word at a time.
+static uint8_t s_dmaLeft;   // tries whose DMA copy had bytes left after it was started
+
 static void testWrite(uint8_t channel)
 {
   if (channel == 8)
@@ -1416,6 +1418,8 @@ static void testWrite(uint8_t channel)
     for (uint16_t i = 0; i < TEST_WORDS; i++) REG_VMDATA = s_testPattern[i];
     return;
   }
+  bool retry = channel >= 16;
+  channel &= 7;
   uint32_t source = (uint32_t)(uintptr_t)s_testPattern;
   REG_VMAIN = 0x80;
   REG_VMADD = TEST_ADDRESS;
@@ -1425,6 +1429,10 @@ static void testWrite(uint8_t channel)
   REG_A1B(channel) = (uint8_t)(source >> 16);
   REG_DAS(channel) = TEST_WORDS * 2;
   REG_MDMAEN = (uint8_t)(1u << channel);
+  // A copy that ran counts its size down to 0: bytes left say it did not (all of it).
+  if (REG_DAS(channel) != 0) s_dmaLeft++;
+  // (16 + channel: started again while bytes are left; the registers go on where it stopped.)
+  for (uint8_t k = 0; retry && k < 8 && REG_DAS(channel) != 0; k++) REG_MDMAEN = (uint8_t)(1u << channel);
 }
 
 // Where a write that did not arrive went: all of video memory searched for the pattern's first
@@ -1451,7 +1459,7 @@ static uint16_t findPattern(void)
 // True if every word arrived.
 static bool testTry(uint8_t when, uint8_t channel, uint8_t round)
 {
-  fillPattern((uint8_t)(round * 3 + channel + when * 16));
+  fillPattern((uint8_t)(round * 3 + (channel & 7) + when * 16));
   snes_wait_vblank();
   REG_HDMAEN = 0;   // (in the vertical blank: see blank())
   REG_INIDISP = 0x80;
@@ -1490,11 +1498,16 @@ static bool testTry(uint8_t when, uint8_t channel, uint8_t round)
 static int32_t testVramTries(uint8_t when, uint8_t channel)
 {
   int32_t failed = 0;
+  s_dmaLeft = 0;
   for (uint8_t round = 0; round < TEST_TRIES; round++) failed += !testTry(when, channel, round);
   s_testAt = 0;
-  testPutText(channel == 8 ? "cpu " : channel == 0 ? "dma0 " : "dma1 ");
+  testPutText(channel == 8 ? "cpu " : channel >= 16 ? "dma0r " : channel == 0 ? "dma0 " : "dma1 ");
   testPutText(when == 0 ? "vbl" : when == 1 ? "vbl+10" : "off+1");
-  testPutText(" of 8");
+  if (channel != 8)
+  {
+    testPutText(" L");
+    testPutNumber(s_dmaLeft);
+  }
   return failed;
 }
 
@@ -1538,8 +1551,9 @@ bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
   case 3: *pFailed = testVramTries(1, 0); *pName = s_testName; return true;
   case 4: *pFailed = testVramTries(2, 0); *pName = s_testName; return true;
   case 5: *pFailed = testVramTries(0, 1); *pName = s_testName; return true;
-  case 6: *pFailed = testVramTries(0, 8); *pName = s_testName; return true;
-  case 7: *pFailed = testVramTries(1, 8); *pName = s_testName; return true;
+  case 6: *pFailed = testVramTries(1, 8); *pName = s_testName; return true;
+  case 7: *pFailed = testVramTries(1, 16); *pName = s_testName; return true;
+  case 10: *pFailed = testVramTries(2, 16); *pName = s_testName; return true;
   case 8:
     // (Not a test: where the first write that did not arrive went.)
     s_testAt = 0;

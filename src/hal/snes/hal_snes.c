@@ -132,7 +132,7 @@ void bm_snes_palette_flush(void)
   REG_A1T(0) = (uint16_t)source;
   REG_A1B(0) = (uint8_t)(source >> 16);
   REG_DAS(0) = (uint16_t)((bm_snes_cgram_last - bm_snes_cgram_first + 1u) * 2u);
-  REG_MDMAEN = 0x01;
+  snes_dma_run(0);
   bm_snes_cgram_first = 255;
   bm_snes_cgram_last = 0;
 }

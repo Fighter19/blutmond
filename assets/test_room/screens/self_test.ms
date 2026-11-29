@@ -13,8 +13,8 @@ event opened() {
 }
 
 function run() {
-  ui_clear(2, 3, 28, 16);   // (14 lines of tests from row 3)
-  Failed = self_test(3, 3);
+  ui_clear(2, 2, 28, 17);   // (16 lines of tests from row 2)
+  Failed = self_test(3, 2);
   if Failed == 0 { ui_label(3, 18, "All passed"); }
   else {
     ui_label(3, 18, "Failed:");
