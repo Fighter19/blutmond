@@ -40,10 +40,11 @@ Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
 
 ## 3. What is missing
 
-- **Speed.** A frame of the game takes two frames of the screen, a little more while the map
-  scrolls: the game runs at half speed. Standing still, the work of a frame is about 1.2
-  frames. `snesrun --profile` and `snesprof` show where it goes: the 32-bit positions and
-  the collision checks on them.
+- **Speed.** Standing still the game runs at full speed (60 frames a second). While the map
+  scrolls it misses the vertical blank in about one frame of three (64 frames of the game
+  take 88 of the screen). `snesrun --profile` and `snesprof` show where the time goes: the
+  32-bit positions, the collision checks on them, and the map cells that scrolling brings
+  in. The build uses `-O3 -flto`, which is a fifth of the speed.
 - **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - **Save memory**, the live link, the debugger: stubs.

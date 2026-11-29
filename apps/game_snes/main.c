@@ -33,6 +33,10 @@ int main(void)
   {
     uint32_t videoFrame = bmVideoWaitFrame();
     bmGameFrame(&s_game, bmHalInputKeys());
+#ifdef BM_SNES_BENCH
+    // For measuring: ends the run (in an emulator) after this many frames of the game.
+    if (s_game.frame == BM_SNES_BENCH) return 0;
+#endif
 #ifdef BM_SNES_STATS
     // How many frames of the screen 64 frames of the game take (64: full speed), on the
     // debug console of an emulator.

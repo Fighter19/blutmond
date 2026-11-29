@@ -20,7 +20,7 @@ a=assets/test_room
 inc="-Isrc/core/public -Isrc/core/private -Isrc/graphics/public -Isrc/hal/public
      -Isrc/ppu -Isrc/pack -Isrc/world -Isrc/link -Isrc/script -Isrc/sound"
 # A HiROM: its banks are 64 KB, and a pack is read in place, in one piece.
-"$sdk/bin/snes-clang" ${BM_SNES_OPT:--O2} -Wall -Wextra -Wno-c23-extensions -DBM_PLATFORM_SNES \
+"$sdk/bin/snes-clang" ${BM_SNES_OPT:--O3 -flto} -Wall -Wextra -Wno-c23-extensions -DBM_PLATFORM_SNES \
   $inc -I$out -T hirom-8.ld ${BM_SNES_FLAGS} \
   apps/game_snes/main.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
   src/core/public/*.c src/pack/pack.c src/world/*.c src/script/*.c \
