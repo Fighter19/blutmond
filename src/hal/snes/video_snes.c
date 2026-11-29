@@ -1405,57 +1405,97 @@ static int32_t testRead(const char **pName)
   return bad;
 }
 
-// Mode 0: in the vertical blank, right after it starts; 1: ten lines into it; 2: in it with
-// the screen off; 3: in the picture, right after the screen is switched off; 4: the same a
-// line later (as blank() does).
-// (HDMA switched off in the picture is not tested: on a console it spoils the next DMA copy
-// and can stop the console: see blank().) The screen is dark meanwhile (brightness 0, not off: the
-// picture is drawn). Returns how many words were not written; *pLine: the line the write
-// started on.
-static int32_t testVram(uint8_t mode, uint16_t *pLine)
+// The test's write: by DMA on channel `channel` (0: as the game writes), or (channel 8) by the
+// CPU, a word at a time.
+static void testWrite(uint8_t channel)
 {
-  fillPattern(mode);
+  if (channel == 8)
+  {
+    REG_VMAIN = 0x80;
+    REG_VMADD = TEST_ADDRESS;
+    for (uint16_t i = 0; i < TEST_WORDS; i++) REG_VMDATA = s_testPattern[i];
+    return;
+  }
+  uint32_t source = (uint32_t)(uintptr_t)s_testPattern;
+  REG_VMAIN = 0x80;
+  REG_VMADD = TEST_ADDRESS;
+  REG_DMAP(channel) = 0x01;
+  REG_BBAD(channel) = 0x18;
+  REG_A1T(channel) = (uint16_t)source;
+  REG_A1B(channel) = (uint8_t)(source >> 16);
+  REG_DAS(channel) = TEST_WORDS * 2;
+  REG_MDMAEN = (uint8_t)(1u << channel);
+}
+
+// Where a write that did not arrive went: all of video memory searched for the pattern's first
+// four words (the screen off meanwhile). 0xFFFF: nowhere.
+static uint16_t s_lostAt = 0;
+static bool s_lostSearched;
+static uint16_t findPattern(void)
+{
+  static uint16_t chunk[64];
+  REG_INIDISP = 0x80;
+  for (uint16_t base = 0; base < 0x8000u; base = (uint16_t)(base + 60))
+  {
+    vramRead(base, chunk, 64);
+    for (uint8_t i = 0; i + 4 <= 64; i++)
+      if (chunk[i] == s_testPattern[0] && chunk[i + 1] == s_testPattern[1] && chunk[i + 2] == s_testPattern[2] &&
+          chunk[i + 3] == s_testPattern[3] && (uint16_t)(base + i) != TEST_ADDRESS)
+        return (uint16_t)(base + i);
+  }
+  return 0xFFFF;
+}
+
+// One try: `when` 0 right as the vertical blank starts, 1 ten lines into it, 2 in the picture
+// a line after the screen is switched off (as blank() writes); by `channel` (testWrite).
+// True if every word arrived.
+static bool testTry(uint8_t when, uint8_t channel, uint8_t round)
+{
+  fillPattern((uint8_t)(round * 3 + channel + when * 16));
   snes_wait_vblank();
   REG_HDMAEN = 0;   // (in the vertical blank: see blank())
   REG_INIDISP = 0x80;
   vramRead(TEST_ADDRESS, s_testSave, TEST_WORDS);
   REG_INIDISP = 0x00;
   snes_wait_vblank();
-  if (mode == 1)
+  if (when == 1)
   {
     uint16_t first = currentLine();
     while ((uint16_t)(currentLine() - first) < 10) {}
   }
-  if (mode == 2) REG_INIDISP = 0x80;
-  if (mode >= 3)
+  if (when == 2)
   {
     uint16_t line;
     do line = currentLine(); while (line < 100 || line > 160);
     REG_INIDISP = 0x80;
-    if (mode == 4) nextLine();
+    nextLine();
   }
-  *pLine = currentLine();
-  snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
+  testWrite(channel);
   REG_INIDISP = 0x80;
   vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
-  int32_t bad = countBad();
-  // The name: l the line the write started on; r how many words a second reading, a frame
-  // later, finds wrong (0 while the first did: the reading was wrong, not the writing); the
-  // first wrong word (testPutWrong).
-  testPutText(" l");
-  testPutNumber(*pLine);
-  if (bad != 0)
+  bool ok = countBad() == 0;
+  if (!ok && !s_lostSearched)
   {
-    testPutWrong();
-    snes_wait_vblank();
-    REG_INIDISP = 0x80;
-    vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
-    testPutText(" r");
-    testPutNumber((uint16_t)countBad());
+    s_lostSearched = true;
+    s_lostAt = findPattern();
   }
   snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);
   testDone();
-  return bad;
+  return ok;
+}
+
+#define TEST_TRIES 8
+
+// How many of TEST_TRIES tries did not arrive; the name says how the test wrote and when.
+static int32_t testVramTries(uint8_t when, uint8_t channel)
+{
+  int32_t failed = 0;
+  for (uint8_t round = 0; round < TEST_TRIES; round++) failed += !testTry(when, channel, round);
+  s_testAt = 0;
+  testPutText(channel == 8 ? "cpu " : channel == 0 ? "dma0 " : "dma1 ");
+  testPutText(when == 0 ? "vbl" : when == 1 ? "vbl+10" : "off+1");
+  testPutText(" of 8");
+  return failed;
 }
 
 // Palette memory: a sprite colour written and read back with the screen off (put back).
@@ -1485,7 +1525,7 @@ static int32_t testCgram(void)
 
 bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
 {
-  uint16_t line = 0;
+  if (index == 0) s_lostSearched = false, s_lostAt = 0;
   switch (index)
   {
   case 0:
@@ -1494,12 +1534,28 @@ bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
     *pFailed = 0;
     return true;
   case 1: *pFailed = testRead(pName); return true;
-  case 2: s_testAt = 0; testPutText("vbl"); *pFailed = testVram(0, &line); *pName = s_testName; return true;
-  case 3: s_testAt = 0; testPutText("vbl+10"); *pFailed = testVram(1, &line); *pName = s_testName; return true;
-  case 4: s_testAt = 0; testPutText("vbl off"); *pFailed = testVram(2, &line); *pName = s_testName; return true;
-  case 5: s_testAt = 0; testPutText("off now"); *pFailed = testVram(3, &line); *pName = s_testName; return true;
-  case 6: s_testAt = 0; testPutText("off +1"); *pFailed = testVram(4, &line); *pName = s_testName; return true;
-  case 7: *pName = "CGRAM"; *pFailed = testCgram(); return true;
+  case 2: *pFailed = testVramTries(0, 0); *pName = s_testName; return true;
+  case 3: *pFailed = testVramTries(1, 0); *pName = s_testName; return true;
+  case 4: *pFailed = testVramTries(2, 0); *pName = s_testName; return true;
+  case 5: *pFailed = testVramTries(0, 1); *pName = s_testName; return true;
+  case 6: *pFailed = testVramTries(0, 8); *pName = s_testName; return true;
+  case 7: *pFailed = testVramTries(1, 8); *pName = s_testName; return true;
+  case 8:
+    // (Not a test: where the first write that did not arrive went.)
+    s_testAt = 0;
+    if (!s_lostSearched) testPutText("lost: none");
+    else if (s_lostAt == 0xFFFF) testPutText("lost: nowhere");
+    else
+    {
+      testPutText("lost: at ");
+      static const char hex[] = "0123456789ABCDEF";
+      char h[5] = { hex[s_lostAt >> 12], hex[(s_lostAt >> 8) & 15], hex[(s_lostAt >> 4) & 15], hex[s_lostAt & 15], 0 };
+      testPutText(h);
+    }
+    *pName = s_testName;
+    *pFailed = 0;
+    return true;
+  case 9: *pName = "CGRAM"; *pFailed = testCgram(); return true;
   default: return false;
   }
 }
