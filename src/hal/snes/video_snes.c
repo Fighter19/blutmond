@@ -1266,63 +1266,124 @@ extern uint16_t bm_snes_cgram[256];   // (hal_snes.c)
 
 #define TEST_WORDS 64
 #define TEST_ADDRESS 0x7FC0u
-static uint16_t s_testSave[TEST_WORDS], s_testPattern[TEST_WORDS], s_testRead[TEST_WORDS];
+static uint16_t s_testSave[TEST_WORDS], s_testPattern[TEST_WORDS], s_testRead[TEST_WORDS + 1];
+static uint8_t s_readTwice = 1;   // the first word read comes twice (as bsnes has it): found by testRead
+static char s_testName[24];
 
-static void vramRead(uint16_t address, uint16_t *out, uint16_t n)
+// "text" and a number into s_testName.
+static const char *testName(const char *text, uint16_t number)
+{
+  uint8_t n = 0;
+  while (*text && n < 16) s_testName[n++] = *text++;
+  char digits[6];
+  uint8_t d = 0;
+  do digits[d++] = (char)('0' + number % 10); while ((number /= 10) != 0 && d < 5);
+  while (d) s_testName[n++] = digits[--d];
+  s_testName[n] = 0;
+  return s_testName;
+}
+
+static void vramReadRaw(uint16_t address, uint16_t *out, uint16_t n)
 {
   REG_VMAIN = 0x80;
   REG_VMADD = address;
-  // The read latch is filled as the address is set and again before each step: the first word
-  // comes twice (as bsnes has it), the second time left out.
-  for (uint16_t i = 0; i <= n; i++)
+  for (uint16_t i = 0; i < n; i++)
   {
     uint16_t lo = REG_RDVRAML;
-    uint16_t w = (uint16_t)(lo | (uint16_t)REG_RDVRAMH << 8);
-    if (i == 0) out[0] = w;
-    else if (i > 1) out[i - 1] = w;
+    out[i] = (uint16_t)(lo | (uint16_t)REG_RDVRAMH << 8);
   }
 }
 
-// Mode 0: in the vertical blank; 1: in the picture, at once; 2: in the picture, a line later.
-// Returns how many words were not written.
-static int32_t testVram(uint8_t mode)
+static void vramRead(uint16_t address, uint16_t *out, uint16_t n)
+{
+  vramReadRaw(address, s_testRead, (uint16_t)(n + s_readTwice));
+  for (uint16_t i = 0; i < n; i++) out[i] = s_testRead[i == 0 || !s_readTwice ? i : i + 1];
+}
+
+static void fillPattern(uint8_t mode)
 {
   for (uint16_t i = 0; i < TEST_WORDS; i++) s_testPattern[i] = (uint16_t)(0xA5C3u ^ (i * 0x1357u) ^ ((uint16_t)mode << 12));
-  // What the test reads and puts back it does with the screen off (it takes longer than a
-  // blank); only the write tested is in the blank or in the picture.
-  REG_HDMAEN = 0;
-  snes_wait_vblank();
-  REG_INIDISP = 0x80;
-  vramRead(TEST_ADDRESS, s_testSave, TEST_WORDS);
-  REG_INIDISP = 0x0F;
-  snes_wait_vblank();
-  if (mode == 0)
-  {
-    snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
-    REG_INIDISP = 0x80;
-  }
-  else
-  {
-    uint16_t line;
-    do line = currentLine(); while (line < 100 || line > 160);
-    REG_INIDISP = 0x80;
-    if (mode == 2) nextLine();
-    snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
-  }
-  vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
+}
+
+static int32_t countBad(void)
+{
   int32_t bad = 0;
   for (uint16_t i = 0; i < TEST_WORDS; i++) bad += s_testRead[i] != s_testPattern[i];
-  snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);
+  return bad;
+}
+
+// The screen as the game has it again (after a test switched it off or dark).
+static void testDone(void)
+{
   snes_wait_vblank();
   if (!s_blanked)
   {
     REG_INIDISP = 0x00;
     startHdma();
   }
+}
+
+// How video memory reads: written with the screen off, read back as it comes.
+static int32_t testRead(const char **pName)
+{
+  fillPattern(7);
+  REG_HDMAEN = 0;
+  snes_wait_vblank();
+  REG_INIDISP = 0x80;
+  vramReadRaw(TEST_ADDRESS, s_testSave, TEST_WORDS);
+  snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
+  vramReadRaw(TEST_ADDRESS, s_testRead, TEST_WORDS + 1);
+  int32_t once = 0, twice = 0;
+  for (uint16_t i = 0; i < TEST_WORDS; i++)
+  {
+    once += s_testRead[i] != s_testPattern[i];
+    twice += s_testRead[i == 0 ? 0 : i + 1] != s_testPattern[i];
+  }
+  snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);   // (as it was read: close enough)
+  testDone();
+  s_readTwice = twice <= once;
+  *pName = s_readTwice ? "VRAM read, 1st twice" : "VRAM read, plain";
+  return once < twice ? once : twice;
+}
+
+// Mode 0: in the vertical blank, right after it starts; 1: ten lines into it; 2: in it with
+// the screen off; 3: in the picture, right after the screen is switched off; 4: the same a
+// line later (as blank() does). The screen is dark meanwhile (brightness 0, not off: the
+// picture is drawn). Returns how many words were not written; *pLine: the line the write
+// started on.
+static int32_t testVram(uint8_t mode, uint16_t *pLine)
+{
+  fillPattern(mode);
+  REG_HDMAEN = 0;
+  snes_wait_vblank();
+  REG_INIDISP = 0x80;
+  vramRead(TEST_ADDRESS, s_testSave, TEST_WORDS);
+  REG_INIDISP = 0x00;
+  snes_wait_vblank();
+  if (mode == 1)
+  {
+    uint16_t first = currentLine();
+    while ((uint16_t)(currentLine() - first) < 10) {}
+  }
+  if (mode == 2) REG_INIDISP = 0x80;
+  if (mode >= 3)
+  {
+    uint16_t line;
+    do line = currentLine(); while (line < 100 || line > 160);
+    REG_INIDISP = 0x80;
+    if (mode == 4) nextLine();
+  }
+  *pLine = currentLine();
+  snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
+  REG_INIDISP = 0x80;
+  vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
+  int32_t bad = countBad();
+  snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);
+  testDone();
   return bad;
 }
 
-// Palette memory: a sprite colour written and read back in the vertical blank (put back).
+// Palette memory: a sprite colour written and read back with the screen off (put back).
 static int32_t testCgram(void)
 {
   int32_t bad = 0;
@@ -1343,19 +1404,27 @@ static int32_t testCgram(void)
     REG_CGDATA = (uint8_t)bm_snes_cgram[index];
     REG_CGDATA = (uint8_t)(bm_snes_cgram[index] >> 8);
   }
-  snes_wait_vblank();
-  if (!s_blanked) REG_INIDISP = 0x00;
+  testDone();
   return bad;
 }
 
 bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
 {
+  uint16_t line = 0;
   switch (index)
   {
-  case 0: *pName = "VRAM in vblank"; *pFailed = testVram(0); return true;
-  case 1: *pName = "VRAM blank, at once"; *pFailed = testVram(1); return true;
-  case 2: *pName = "VRAM blank, a line on"; *pFailed = testVram(2); return true;
-  case 3: *pName = "CGRAM"; *pFailed = testCgram(); return true;
+  case 0:
+    // (Not a test: which console. $213F bit 4: PAL.)
+    *pName = (REG_STAT78 & 0x10) ? "console: PAL" : "console: NTSC";
+    *pFailed = 0;
+    return true;
+  case 1: *pFailed = testRead(pName); return true;
+  case 2: *pFailed = testVram(0, &line); *pName = testName("VRAM vblank l", line); return true;
+  case 3: *pFailed = testVram(1, &line); *pName = testName("VRAM vblank+10 l", line); return true;
+  case 4: *pFailed = testVram(2, &line); *pName = testName("VRAM vbl. off l", line); return true;
+  case 5: *pFailed = testVram(3, &line); *pName = testName("VRAM off now l", line); return true;
+  case 6: *pFailed = testVram(4, &line); *pName = testName("VRAM off +1 l", line); return true;
+  case 7: *pName = "CGRAM"; *pFailed = testCgram(); return true;
   default: return false;
   }
 }

@@ -7,18 +7,18 @@ class SelfTest extends Screen;
 var int Failed;
 
 event opened() {
-  ui_frame(1, 2, 30, 15);
-  ui_label(3, 3, "Self test");
+  ui_frame(1, 0, 30, 20);
+  ui_label(3, 1, "Self test");
   run();
 }
 
 function run() {
-  ui_clear(2, 5, 28, 11);
-  Failed = self_test(3, 5);
-  if Failed == 0 { ui_label(3, 15, "All passed"); }
+  ui_clear(2, 3, 28, 16);
+  Failed = self_test(3, 3);
+  if Failed == 0 { ui_label(3, 17, "All passed"); }
   else {
-    ui_label(3, 15, "Failed:");
-    ui_number(11, 15, Failed, 2);
+    ui_label(3, 17, "Failed:");
+    ui_number(11, 17, Failed, 2);
   }
 }
 
