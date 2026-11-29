@@ -151,7 +151,7 @@ static int8_t openClassSlow(const BmActors *ca, uint16_t cls, uint16_t *pInModul
   for (uint8_t s = 0; s < BM_ACTORS_OPEN && place < 0; s++)
     if (a->openChunk[s] < 0) place = (int8_t)s;
   uint32_t tried = 0;
-  while (place < 0 && tried != (1u << BM_ACTORS_OPEN) - 1)
+  while (place < 0 && tried != ((uint32_t)1 << BM_ACTORS_OPEN) - 1)
   {
     int8_t oldest = -1;
     for (uint8_t s = 0; s < BM_ACTORS_OPEN; s++)

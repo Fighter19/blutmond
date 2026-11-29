@@ -52,6 +52,8 @@ std::optional<Profile> profileByName(const std::string &name)
     p.maxLayers4bpp = 2;
     p.tileFormat = TileFormat::SnesPlanar4bpp;
     p.mapFormat = MapFormat::Snes;
+    p.bankSize = 0x10000;
+    p.compressLevels = false;   // 128 KB of RAM: no room for a buffer to unpack into
     return p;
   }
   return std::nullopt;
@@ -2114,6 +2116,14 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       report.error("does-not-fit", maps[i].path, "room id '" + rooms[i].id + "' is used twice");
     // A lit room (lighting.md) is an area of its own: its tiles and palettes are its light's.
     rooms[i].light = light::find(maps[i], report);
+    // A light layer is a third 16-colour background blended over the room with weights; a
+    // profile with two such backgrounds (the SNES) gets the light baked into the palettes.
+    if (rooms[i].light.mode == light::Mode::Layer && profile.maxLayers4bpp < 3)
+    {
+      rooms[i].light.mode = light::Mode::Palette;
+      report.info("lighting", maps[i].path, "light layer baked into the palettes: profile " + profile.name + " has " +
+                                                std::to_string(profile.maxLayers4bpp) + " backgrounds with 16-colour tiles");
+    }
     if (rooms[i].light.mode != light::Mode::None)
     {
       Report quiet;
@@ -2149,6 +2159,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
 
   BmPackWriter writer;
   bmPackWriterInit(&writer, profile.fourcc, options.layout);
+  writer.bankSize = profile.bankSize;
   StringTable strings;
   // The pack's room index of each room id (the order of the ROOM chunks: by area), and the
   // area group, for the world map.
@@ -2170,6 +2181,29 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
     area.uniqueTiles[0].fill(TRANSPARENT);
     area.tileIndex[area.uniqueTiles[0]] = 0;
     area.firstUse.push_back("(empty tile)");
+    // A room lit by its palettes whose (colour, level) pairs do not fit the profile's banks
+    // (the SNES has 8, the GBA 16) is baked with fewer levels, down to 2, until they fit.
+    if (area.rooms.size() == 1 && area.rooms.front()->light.mode == light::Mode::Palette)
+    {
+      RoomWork &room = *area.rooms.front();
+      int asked = room.light.levels;
+      for (;;)
+      {
+        AreaWork trial = area;
+        std::vector<GraphicsLayer> layers = room.layers;
+        Report quiet;
+        colors.report = &quiet;
+        collectTiles(room, trial, colors, profile, quiet);
+        packPalettes(trial, profile, quiet);
+        colors.report = &report;
+        room.layers = layers;
+        if (!quiet.hasErrors() || room.light.levels <= 2) break;
+        room.light.setLevels(room.light.levels - 1);
+      }
+      if (room.light.levels != asked)
+        report.info("lighting", room.map->path, std::to_string(room.light.levels) + " light levels instead of " + std::to_string(asked) +
+                    ": so many fit the " + std::to_string(profile.bgPaletteBanks) + " palette banks of profile " + profile.name);
+    }
     for (RoomWork *room : area.rooms) collectTiles(*room, area, colors, profile, report);
 
     if (int(area.uniqueTiles.size()) > profile.maxTiles)
@@ -2308,6 +2342,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
 
   // Maps and collision compressed (pack-format.md §4): a chunk is, if every room that reads it
   // has all its compressed chunks fit the runtime's buffer together, as the runtime unpacks them.
+  if (profile.compressLevels)
   {
     std::map<uint32_t, bool> fits;
     for (const auto &chunks : roomLevelChunks)
@@ -2359,7 +2394,8 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       for (const std::string &n : cooked.paletteNames) paletteNames.push_back(strings.id(n));
       std::vector<uint16_t> pointNames;
       for (const std::string &n : cooked.pointNames) pointNames.push_back(strings.id(n));
-      b.data = sprite::chunk(s, cooked, strings.id(s.name), names, boxNames, paletteNames, pointNames);
+      b.data = sprite::chunk(s, cooked, strings.id(s.name), names, boxNames, paletteNames, pointNames,
+                             profile.tileFormat == TileFormat::SnesPlanar4bpp);
       spriteMemory[s.name] = {int(cooked.tiles.size()), int(paletteNames.size())};
       spritePoints[s.name] = cooked.pointNames;
       spritePalettes[s.name] = cooked.paletteNames;
@@ -2899,6 +2935,11 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
                                          " bytes): an update brings them (pack sets)");
   }
 
+  if (profile.bankSize != 0)
+    for (uint32_t i = 0; i < writer.chunkCount; i++)
+      if (writer.pChunks[i].entry.size > profile.bankSize)
+        report.error("does-not-fit", "project", "chunk " + std::to_string(i) + " has " + std::to_string(writer.pChunks[i].entry.size) +
+                                                    " bytes; profile " + profile.name + " reads a chunk within a bank of " + std::to_string(profile.bankSize));
   std::vector<uint8_t> out;
   if (!report.hasErrors())
   {

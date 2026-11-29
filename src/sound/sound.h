@@ -25,7 +25,11 @@
 #define BM_SOUND_FRAME_SAMPLES 304
 #define BM_SOUND_VOICES 8
 #define BM_SOUND_TICKS_PER_BEAT 24
-#define BM_SOUND_ECHO_MAX 4096        // samples of delay per side
+#ifdef BM_PLATFORM_SNES
+#  define BM_SOUND_ECHO_MAX 16        // (no mixing on the main processor: sound_snes.c)
+#else
+#  define BM_SOUND_ECHO_MAX 4096      // samples of delay per side
+#endif
 
 #define BM_SOUND_SONG_HEADER 40
 #define BM_SOUND_INSTRUMENT_SIZE 28

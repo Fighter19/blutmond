@@ -29,6 +29,59 @@ bool bmSoundPlayEffect(BmSound *pSound, const char *pName)
   return false;
 }
 
+void bmSoundSetEffectEcho(BmSound *pSound, int8_t *pEcho)
+{
+  (void)pSound;
+  (void)pEcho;
+}
+
+bool bmSoundPlayRoomMusic(BmSound *pSound, const char *pName)
+{
+  (void)pSound;
+  (void)pName;
+  return false;
+}
+
+bool bmSoundPlayEffectAt(BmSound *pSound, const char *pName, int8_t semitones)
+{
+  (void)pSound;
+  (void)pName;
+  (void)semitones;
+  return false;
+}
+
+void bmSoundStopEffect(BmSound *pSound)
+{
+  (void)pSound;
+}
+
+bool bmSoundEffectIs(const BmSound *pSound, const char *pName)
+{
+  (void)pSound;
+  (void)pName;
+  return false;
+}
+
+void bmSoundFadeMusic(BmSound *pSound, uint16_t volume, uint16_t frames, bool stop)
+{
+  (void)pSound;
+  (void)volume;
+  (void)frames;
+  (void)stop;
+}
+
+void bmSoundSetIntensity(BmSound *pSound, uint8_t level)
+{
+  (void)pSound;
+  (void)level;
+}
+
+void bmSoundSetRoom(BmSound *pSound, const BmSoundRoom *pRoom)
+{
+  (void)pSound;
+  (void)pRoom;
+}
+
 void bmSoundFrame(BmSound *pSound, int8_t *pLeft, int8_t *pRight, uint32_t count)
 {
   (void)pSound;

@@ -33,10 +33,10 @@ int main(int argc, char **argv)
 #ifdef BM_PLATFORM_SNES
   (void)argc; (void)argv;
   data = bm_embedded_pack;
-  size = (uint32_t)(uint16_t)(bm_embedded_pack_end - bm_embedded_pack);
+  size = (uint32_t)((uintptr_t)bm_embedded_pack_end - (uintptr_t)bm_embedded_pack);
 #else
   FILE *f = fopen(argv[1], "rb");
-  static uint8_t buf[65536];
+  static uint8_t buf[1 << 21];
   size = (uint32_t)fread(buf, 1, sizeof(buf), f);
   data = buf;
   (void)argc;

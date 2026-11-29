@@ -1,29 +1,33 @@
 #!/bin/sh
-# Builds the test level for the SNES: build-snes/game.sfc.
+# Builds the game for the SNES: build-snes/game.sfc.
 #
-# usage: tools/build_snes.sh SDK [BMCOOK]
-#   SDK     the build of snes-dk (its build/sdk directory)
-#   BMCOOK  the host cooker (default: build/bmcook)
+# usage: tools/build_snes.sh SDK [HOST_BUILD]
+#   SDK         the build of snes-dk (its build/sdk directory)
+#   HOST_BUILD  a host build of this project (default: build); its target game_snes_pack
+#               cooks the pack (the cartridge game's rooms and assets, profile snes)
+#
+# BM_SNES_OPT replaces the optimisation flags (default -O3 -flto), BM_SNES_FLAGS adds flags
+# (-DBM_SNES_ROOM=\"rural_street\" starts in that room).
 set -e
 cd "$(dirname "$0")/.."
 sdk=$(cd "$1" && pwd)
-bmcook=${2:-build/bmcook}
+host=${2:-build}
 out=build-snes
 mkdir -p $out
 
-a=assets/test_room
-"$bmcook" --profile snes --report $out/report.txt -o $out/pack.bmpk \
-  $a/room.tmx $a/room2.tmx $a/player.bmsprite $a/bat.bmsprite \
-  $a/scripts/bat.ms $a/scripts/door.ms $a/scripts/pickup.ms \
-  $a/music/castle.bmsong $a/music/jump.bmsong $a/music/hurt.bmsong > $out/cook.log
+cmake --build "$host" --target game_snes_pack > $out/cook.log
+cp "$host/game_snes.bmpk" $out/pack.bmpk
+cp "$host/game_snes_report.txt" $out/report.txt
+# A 2 MB HiROM: code and constants in the first 16 banks of 64 KB, the pack (read in place,
+# in one piece; no chunk crosses a bank) in the 16 after them.
+python3 "$sdk/bin/snes-genld" hirom 32 16 > $out/game.ld
 
 inc="-Isrc/core/public -Isrc/core/private -Isrc/graphics/public -Isrc/hal/public
-     -Isrc/ppu -Isrc/pack -Isrc/world -Isrc/link -Isrc/script -Isrc/sound"
-# A HiROM: its banks are 64 KB, and a pack is read in place, in one piece.
+     -Isrc/ppu -Isrc/pack -Isrc/world -Isrc/ui -Isrc/link -Isrc/script -Isrc/sound -Isrc/data"
 "$sdk/bin/snes-clang" ${BM_SNES_OPT:--O3 -flto} -Wall -Wextra -Wno-c23-extensions -DBM_PLATFORM_SNES \
-  $inc -I$out -T hirom-8.ld ${BM_SNES_FLAGS} \
+  $inc -I$out -L$out -T game.ld ${BM_SNES_FLAGS} \
   apps/game_snes/main.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
-  src/core/public/*.c src/pack/pack.c src/world/*.c src/script/*.c \
-  src/graphics/public/backdrop.c src/graphics/public/tilemap.c \
+  src/core/public/*.c src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c \
+  src/graphics/public/backdrop.c src/graphics/public/tilemap.c src/graphics/public/color.c \
   -o $out/game.sfc
 echo "$out/game.sfc"

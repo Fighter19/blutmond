@@ -55,7 +55,8 @@ For the GBA profile a sprite becomes one `SPRT` chunk ([pack-format.md](pack-for
 ```
 u16 name (string id)   u16 frames   u16 animations   u16 tiles   u16 pieces   u16 steps
 u32 offset of: frames, pieces, animations, steps, palette, tiles      (from the chunk start)
-u32 offset of: box index, boxes, box names   u16 boxes   u8 box names   u8 flags (bit 0: the tiles are packed)
+u32 offset of: box index, boxes, box names   u16 boxes   u8 box names   u8 flags (bit 0: the tiles are packed,
+                                                                         bit 1: in the SNES's bit planes)
 u16 palettes   u16 0
 u32 offset of: point index, point names   u16 points   u8 point names   u8 0    (version 4)
 u32 offset of: slot normals (0: none)                                         (version 5)
@@ -74,7 +75,9 @@ palette:              palettes × 16 × u16 BGR555 (entry 0 is transparent and w
 tiles:                32 bytes each: 8 rows of 4 bytes, the left pixel of each pair in the low
                       four bits. The tiles of a piece follow each other row by row. Packed
                       (flags bit 0): the same bytes as LZ77 below, then a byte of padding if
-                      the length is odd.
+                      the length is odd. In the SNES's bit planes (flags bit 1; profile
+                      `snes`, never packed): 32 bytes a tile, the rows of planes 0 and 1
+                      (two bytes a row, the left pixel in the high bit), then those of 2 and 3.
 box index:            u16 first box of each frame
 box (6 bytes):        s8 x, y, u8 w, h (relative to the anchor), u8 kind (0 hurt, 1 hit,
                       2 guard), u8 name (index into the box names, 0xFF none)

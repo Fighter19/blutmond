@@ -28,9 +28,14 @@ int main(void)
 {
   BmDeviceHandle device;
   if (bmCreateDevice(bmGetPhysicalDevice(), &device) != BM_SUCCESS) return 1;
-  uint32_t size = (uint32_t)(uint16_t)(bm_embedded_pack_end - bm_embedded_pack);
+  // (As numbers: the pack spans several banks, and pointer arithmetic stays in one.)
+  uint32_t size = (uint32_t)((uintptr_t)bm_embedded_pack_end - (uintptr_t)bm_embedded_pack);
   if (bmPackOpen(&s_pack, bm_embedded_pack, size, false) != BM_PACK_OK) return 2;
+#ifdef BM_SNES_ROOM
+  if (bmGameStart(&s_game, &s_pack, BM_SNES_ROOM) != BM_SUCCESS) return 3;
+#else
   if (bmGameStart(&s_game, &s_pack, NULL) != BM_SUCCESS) return 3;
+#endif
   printf("blutmond: room %s\n", bmGameRoomId(&s_game));
 
   for (;;)

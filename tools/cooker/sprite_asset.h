@@ -156,6 +156,6 @@ Cooked cook(const Sprite &sprite, const Profile &profile, Report &report);
 /// cooked.pointNames (a sprite with points is written as version 4).
 std::vector<uint8_t> chunk(const Sprite &sprite, const Cooked &cooked, uint16_t nameId, const std::vector<uint16_t> &animationNames,
                            const std::vector<uint16_t> &boxNameIds = {}, const std::vector<uint16_t> &paletteNameIds = {},
-                           const std::vector<uint16_t> &pointNameIds = {});
+                           const std::vector<uint16_t> &pointNameIds = {}, bool snesTiles = false);
 
 }  // namespace bm::sprite

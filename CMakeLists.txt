@@ -587,6 +587,15 @@ if(BM_PLATFORM STREQUAL "host")
   add_executable(bmcook tools/cooker/main.cpp)
   target_link_libraries(bmcook PRIVATE bm_cooker)
   target_compile_options(bmcook PRIVATE ${BM_WARNINGS})
+  # The game's pack for the SNES (docs/spec/snes-backend.md; tools/build_snes.sh builds the ROM
+  # from it): the rooms and assets of the cartridge game, cooked with the SNES profile. Not
+  # built by default.
+  set(BM_GAME_SNES_PACK ${CMAKE_BINARY_DIR}/game_snes.bmpk)
+  add_custom_command(OUTPUT ${BM_GAME_SNES_PACK}
+    COMMAND bmcook --profile snes --report ${CMAKE_BINARY_DIR}/game_snes_report.txt -o ${BM_GAME_SNES_PACK} ${BM_TEST_LEVEL_CART_ROOMS} ${BM_TEST_LEVEL_ASSETS}
+    DEPENDS bmcook ${BM_TEST_LEVEL_CART_ROOMS} ${BM_TEST_LEVEL_ASSETS} ${BM_TEST_LEVEL_SAMPLES} ${PROJECT_SOURCE_DIR}/assets/test_room/tileset.png ${PROJECT_SOURCE_DIR}/assets/test_room/torch_tiles.png ${PROJECT_SOURCE_DIR}/assets/test_room/torch_tiles_n.png ${PROJECT_SOURCE_DIR}/assets/test_room/street_tiles.png ${PROJECT_SOURCE_DIR}/assets/test_room/street_tiles_n.png ${BM_HOME_TILES}
+    COMMENT "Cooking the game for the SNES")
+  add_custom_target(game_snes_pack DEPENDS ${BM_GAME_SNES_PACK})
   if(EMSCRIPTEN)
     # Built with Emscripten, the cooker runs under Node during the build and reads real files.
     target_link_options(bmcook PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)

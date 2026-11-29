@@ -75,10 +75,11 @@ static uint16_t s_columnAddress[COLUMN_JOBS];
 static uint8_t s_columnCount[COLUMN_JOBS];
 static uint16_t s_columnData[COLUMN_JOBS][32] BM_EWRAM_BSS;
 static uint8_t s_columns;
-// Set when cells did not fit into the queue (an engine that writes more in a frame than it
-// should). A flag rather than a count: the compiler would merge two counters' increments
-// into one store through a pointer chosen at run time, which costs on this processor.
-bool bm_snes_map_lost;
+
+// hal_snes.c: the colours written since the last time, to palette memory.
+void bm_snes_palette_flush(void);
+
+static void flushObjTiles(void);
 
 // The screen is off until the next frame, so video memory can be written right away.
 static bool s_blanked;
@@ -124,6 +125,8 @@ static void blank(void)
   REG_VMAIN = 0x80;
   flushQueue();
   flushColumns();
+  flushObjTiles();
+  bm_snes_palette_flush();
 }
 
 // The word address in the SNES's video memory of a byte offset in the GBA's background
@@ -208,6 +211,15 @@ void bmVideoSetLayers(uint8_t bgMask, bool sprites)
   assignLayers();
 }
 
+void bmVideoShowBg(uint8_t bg, bool shown)
+{
+  if (bg >= BM_BG_COUNT) return;
+  uint8_t mask = shown ? (uint8_t)(s_layerMask | (1u << bg)) : (uint8_t)(s_layerMask & ~(1u << bg));
+  if (mask == s_layerMask) return;
+  s_layerMask = mask;
+  assignLayers();
+}
+
 void bmVideoSetSpriteMapping1D(bool oneDimensional)
 {
   (void)oneDimensional;   // always: see the top of the file
@@ -253,20 +265,16 @@ BmResult bmBgSetLineScrollX(uint8_t bg, const int16_t *pOffsets)
 
 void bmPaletteLoadBg(uint16_t first, const BmColor *pColors, uint16_t count)
 {
-  // Eight banks of 16 colours.
-  for (uint16_t i = 0; i < count && first + i < 128; i++)
-  {
-    bmHalPaletteWrite((uint16_t)(first + i), pColors[i].color);
-  }
+  if (first >= 256) return;
+  if (first + count > 256) count = (uint16_t)(256 - first);
+  bmPaletteWrite(first, &pColors[0].color, count);
 }
 
 void bmPaletteLoadObj(uint16_t first, const BmColor *pColors, uint16_t count)
 {
-  // Eight banks as well: bank n of the GBA's 16 is bank n modulo 8.
-  for (uint16_t i = 0; i < count && first + i < 256; i++)
-  {
-    bmHalPaletteWrite((uint16_t)(BM_HAL_PALETTE_OBJ_OFFSET + ((first + i) & 127)), pColors[i].color);
-  }
+  if (first >= 256) return;
+  if (first + count > 256) count = (uint16_t)(256 - first);
+  bmPaletteWrite((uint16_t)(BM_HAL_PALETTE_OBJ_OFFSET + first), &pColors[0].color, count);
 }
 
 BmResult bmTilesLoadBg(uint8_t charBlock, uint16_t tileIndex, const void *pData, uint32_t size)
@@ -307,6 +315,53 @@ static void convertTile(const uint8_t *pIn, uint8_t *pOut)
   }
 }
 
+// Sprite tiles that change while the game runs (animation frames streamed from the pack, the
+// engine's own) are copied by DMA in the vertical blank: tiles in the SNES's format straight
+// from where they are, tiles in the GBA's converted into a buffer first. What is more than the
+// blank has time for (OBJ_BUDGET bytes) switches the screen off and is written at once, as
+// background tiles are.
+#define OBJ_STAGE 2048
+#define OBJ_JOBS 24
+#define OBJ_BUDGET 4096
+static uint8_t s_objStage[OBJ_STAGE] BM_EWRAM_BSS;
+static uint16_t s_objStaged, s_objBytes;
+static uint32_t s_objJobSource[OBJ_JOBS];
+static uint16_t s_objJobAddress[OBJ_JOBS], s_objJobSize[OBJ_JOBS];
+static uint8_t s_objJobs;
+
+static void flushObjTiles(void)
+{
+  for (uint8_t j = 0; j < s_objJobs; j++)
+  {
+    uint32_t source = s_objJobSource[j];
+    REG_VMADD = s_objJobAddress[j];
+    REG_DMAP(0) = 0x01;
+    REG_BBAD(0) = 0x18;
+    REG_A1T(0) = (uint16_t)source;
+    REG_A1B(0) = (uint8_t)(source >> 16);
+    REG_DAS(0) = s_objJobSize[j];
+    REG_MDMAEN = 0x01;
+  }
+  s_objJobs = 0;
+  s_objStaged = 0;
+  s_objBytes = 0;
+}
+
+// Whether a copy of `size` bytes can wait for the vertical blank.
+static bool objCanWait(uint32_t size)
+{
+  return !s_blanked && s_objJobs < OBJ_JOBS && size <= (uint32_t)(OBJ_BUDGET - s_objBytes);
+}
+
+static void objJob(uint16_t address, uint32_t source, uint16_t size)
+{
+  uint8_t j = s_objJobs++;
+  s_objJobAddress[j] = address;
+  s_objJobSource[j] = source;
+  s_objJobSize[j] = size;
+  s_objBytes = (uint16_t)(s_objBytes + size);
+}
+
 BmResult bmTilesLoadObj(uint16_t tileIndex, const void *pData, uint32_t size)
 {
   uint32_t offset = tileIndex * 32u;
@@ -314,10 +369,18 @@ BmResult bmTilesLoadObj(uint16_t tileIndex, const void *pData, uint32_t size)
   {
     return BM_ERROR_INVALID_ARGUMENT;
   }
-  blank();
-  static uint8_t s_tiles[8 * 32] BM_EWRAM_BSS;
   const uint8_t *p = pData;
   uint16_t address = (uint16_t)(0x6000u + (offset >> 1));
+  if (objCanWait(size) && size <= (uint32_t)(OBJ_STAGE - s_objStaged))
+  {
+    uint8_t *to = s_objStage + s_objStaged;
+    for (uint16_t t = 0; t < (uint16_t)size; t += 32) convertTile(p + t, to + t);
+    objJob(address, (uint32_t)(uintptr_t)to, (uint16_t)size);
+    s_objStaged = (uint16_t)(s_objStaged + size);
+    return BM_SUCCESS;
+  }
+  blank();
+  static uint8_t s_tiles[8 * 32] BM_EWRAM_BSS;
   while (size != 0)
   {
     uint16_t n = size > sizeof(s_tiles) ? (uint16_t)sizeof(s_tiles) : (uint16_t)size;
@@ -327,6 +390,24 @@ BmResult bmTilesLoadObj(uint16_t tileIndex, const void *pData, uint32_t size)
     p += n;
     size -= n;
   }
+  return BM_SUCCESS;
+}
+
+BmResult bmTilesLoadObjNative(uint16_t tileIndex, const void *pData, uint32_t size)
+{
+  uint32_t offset = tileIndex * 32u;
+  if (pData == NULL || (size & 31) || offset + size > 0x4000u)
+  {
+    return BM_ERROR_INVALID_ARGUMENT;
+  }
+  uint16_t address = (uint16_t)(0x6000u + (offset >> 1));
+  if (objCanWait(size))
+  {
+    objJob(address, (uint32_t)(uintptr_t)pData, (uint16_t)size);
+    return BM_SUCCESS;
+  }
+  blank();
+  snes_vram_write(address, pData, (uint16_t)size);
   return BM_SUCCESS;
 }
 
@@ -356,10 +437,14 @@ BmResult bmMapLoadColumn(uint8_t screenBlock, uint16_t firstEntry, const uint16_
   {
     return BM_ERROR_INVALID_ARGUMENT;
   }
-  if (s_columns == COLUMN_JOBS && !queueColumnsAsCells())
+  if (s_columns == COLUMN_JOBS && !queueColumnsAsCells()) blank();   // (writes the columns and cells)
+  if (s_blanked)
   {
-    bm_snes_map_lost = true;
-    return BM_ERROR_OUT_OF_MEMORY;
+    REG_VMAIN = 0x81;
+    REG_VMADD = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
+    for (uint8_t i = 0; i < (uint8_t)count; i++) REG_VMDATA = pEntries[i];
+    REG_VMAIN = 0x80;
+    return BM_SUCCESS;
   }
   uint8_t j = s_columns++;
   s_columnAddress[j] = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
@@ -378,16 +463,17 @@ BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEn
   }
   uint16_t address = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
   uint16_t n = (uint16_t)count;
-  if (s_columns != 0 && !queueColumnsAsCells())
-  {
-    bm_snes_map_lost = true;
-    return BM_ERROR_OUT_OF_MEMORY;
-  }
+  if (s_columns != 0 && !queueColumnsAsCells()) blank();   // (writes the columns and cells)
   uint16_t queued = s_queued;
-  if (n > MAP_QUEUE - queued)
+  if (n > MAP_QUEUE - queued || s_blanked)
   {
-    bm_snes_map_lost = true;
-    return BM_ERROR_OUT_OF_MEMORY;
+    // More than a frame should bring (a room shown anew, with the UI's map): the screen goes
+    // off for this frame, and the cells are written now.
+    blank();
+    REG_VMAIN = 0x80;
+    REG_VMADD = address;
+    for (uint16_t i = 0; i < n; i++) REG_VMDATA = pEntries[i];
+    return BM_SUCCESS;
   }
   for (uint16_t i = 0; i < n; i++)
   {
@@ -438,18 +524,26 @@ static void buildOam(void)
   const BmSprite *s = s_sprites;
   for (uint8_t i = 0; i < s_spriteEnd && used < OAM_SPRITES; i++, s++)
   {
-    if (!s->visible) continue;
+    if (!s->visible || s->mode == BM_SPRITE_OBJ_WINDOW) continue;
     uint8_t wide = s_tilesWide[s->shape][s->size], high = s_tilesHigh[s->shape][s->size];
+    // An affine sprite's box is twice its size around its centre; there are no rotated or
+    // scaled sprites here, so it is drawn as it is, at that centre.
+    int16_t sx = s->x, sy = s->y;
+    if (s->affine != 0)
+    {
+      sx = (int16_t)(sx + wide * 4);
+      sy = (int16_t)(sy + high * 4);
+    }
     uint8_t attributes = (uint8_t)((s->vflip ? 0x80 : 0) | (s->hflip ? 0x40 : 0) | ((3 - s->priority) << 4) |
                                    ((s->paletteBank & 7) << 1));
     for (uint8_t ty = 0; ty < high && used < OAM_SPRITES; ty++)
     {
-      int16_t y = (int16_t)(s->y + OFFSET_Y + ty * 8);
+      int16_t y = (int16_t)(sy + OFFSET_Y + ty * 8);
       if (y <= -8 || y >= 224) continue;
       uint8_t row = s->vflip ? (uint8_t)(high - 1 - ty) : ty;
       for (uint8_t tx = 0; tx < wide && used < OAM_SPRITES; tx++)
       {
-        int16_t x = (int16_t)(s->x + OFFSET_X + tx * 8);
+        int16_t x = (int16_t)(sx + OFFSET_X + tx * 8);
         if (x <= -8 || x >= 256) continue;
         uint8_t column = s->hflip ? (uint8_t)(wide - 1 - tx) : tx;
         uint16_t tile = (uint16_t)(s->tile + row * wide + column);
@@ -470,6 +564,45 @@ static void buildOam(void)
     s_oam[i * 4 + 1] = 240;
   }
   s_usedBefore = used;
+}
+
+void bmSpriteSetMatrix(uint8_t matrix, int16_t pa, int16_t pb, int16_t pc, int16_t pd)
+{
+  (void)matrix, (void)pa, (void)pb, (void)pc, (void)pd;
+}
+
+// --- Windows, colour effects, line tables (not yet) ------------------------------------------
+
+void bmWindowSet(uint8_t window, uint8_t left, uint8_t top, uint8_t right, uint8_t bottom)
+{
+  (void)window, (void)left, (void)top, (void)right, (void)bottom;
+}
+
+void bmWindowEnable(uint8_t mask)
+{
+  (void)mask;
+}
+
+void bmWindowLayers(uint8_t inside0, uint8_t inside1, uint8_t outside, uint8_t objWindow)
+{
+  (void)inside0, (void)inside1, (void)outside, (void)objWindow;
+}
+
+void bmBlendSet(BmBlendEffect effect, uint8_t first, uint8_t second, uint8_t eva, uint8_t evb, uint8_t evy)
+{
+  (void)effect, (void)first, (void)second, (void)eva, (void)evb, (void)evy;
+}
+
+BmResult bmVideoSetLineTable(uint8_t slot, uint16_t reg, const uint16_t *pValues)
+{
+  (void)reg, (void)pValues;
+  return slot < BM_HAL_LINE_TABLES ? BM_SUCCESS : BM_ERROR_INVALID_ARGUMENT;
+}
+
+void bmVideoSetPaletteStream(uint16_t first, uint16_t count, const uint16_t *pRows)
+{
+  // Only the light modes that were tried and not kept stream palettes (hal.h).
+  (void)first, (void)count, (void)pRows;
 }
 
 uint32_t bmVideoWaitFrame(void)
@@ -518,6 +651,8 @@ uint32_t bmVideoWaitFrame(void)
   REG_VMAIN = 0x80;
   flushQueue();
   flushColumns();
+  flushObjTiles();
+  bm_snes_palette_flush();
   if (s_blanked)
   {
     s_blanked = false;

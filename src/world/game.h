@@ -30,8 +30,19 @@
 
 #define BM_GAME_MAX_OBJECTS 64
 #define BM_GAME_MAX_SHEETS 22   // sprites open at once (their data; a pack has any number: bmGameSheetFind; in sprite memory: bmGameSheetBank)
-#define BM_GAME_BANKS 13        // sprite palette banks given out (13: hit flash, 14-15: built in)
-#define BM_GAME_OBJ_TILES 1024  // sprite memory, in tiles
+#ifdef BM_PLATFORM_SNES
+// The SNES has 8 sprite palette banks (bank n is n modulo 8: 13 the hit flash is 5, 14-15 the
+// built-in ones 6-7) and 512 tiles of sprite memory.
+#  define BM_GAME_BANKS 5
+#  define BM_GAME_OBJ_TILES 512
+// The player's sheets are streamed (bmSpriteSheetStream): a figure's frames all together can
+// fill the 512 tiles.
+#  define BM_GAME_STREAM_PLAYER 1
+#else
+#  define BM_GAME_BANKS 13        // sprite palette banks given out (13: hit flash, 14-15: built in)
+#  define BM_GAME_OBJ_TILES 1024  // sprite memory, in tiles
+#  define BM_GAME_STREAM_PLAYER 0
+#endif
 #define BM_GAME_NO_TILES 0xFFFF
 #define BM_GAME_MAX_OAM 48
 #define BM_GAME_MAX_OVERRIDES (BM_ROOM_MAX_HOLES + BM_PUZZLE_GATES)

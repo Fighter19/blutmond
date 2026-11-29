@@ -1,12 +1,14 @@
 # The SNES back end
 
-Version 0.1: a first one. It shows the test level and lets the player walk through it, in an
-emulator; it has not run on a console. `tools/build_snes.sh` builds it with the compiler and
-the development kit of [snes-dk](https://github.com/Fighter19/snes-dk).
+Version 0.2: the cartridge game's rooms, lit, in an emulator; it has not run on a console.
+`tools/build_snes.sh` builds it with the compiler and the development kit of
+[snes-dk](https://github.com/Fighter19/snes-dk) from a host build of this project, whose
+target `game_snes_pack` cooks the pack.
 
 ```
-tools/build_snes.sh <snes-dk>/build/sdk build/bmcook     # build-snes/game.sfc
-<snes-dk>/build/sdk/bin/snesrun --frames 300 --screenshot shot.ppm build-snes/game.sfc
+tools/build_snes.sh <snes-dk>/build/sdk build        # build-snes/game.sfc
+<snes-dk>/build/sdk/bin/snesrun --frames 600 --screenshot shot.ppm build-snes/game.sfc
+BM_SNES_FLAGS='-DBM_SNES_ROOM="rural_street"' tools/build_snes.sh ...   # start in a room
 ```
 
 ## 1. Where it joins the engine
@@ -18,8 +20,12 @@ Not at the HAL's video functions. Those speak the GBA's registers, video memory 
 `src/hal/snes/hal_snes.c` has the rest of the HAL, and `apps/game_snes/main.c` the game loop
 without live link, snapshots and autoplay.
 
-Packs are cooked with `--profile snes`: background tiles as bit planes, map entries in the
-SNES's layout, 8 palette banks, two 16-colour layers.
+Packs are cooked with `--profile snes`: background and sprite tiles as bit planes (sprite
+tiles unpacked, sprite-format.md), map entries in the SNES's layout, 8 palette banks, two
+16-colour layers, maps and collision not compressed (no RAM to unpack into), and no chunk
+across a 64 KB boundary. The pack (about 500 KB) lies in the second megabyte of a 2 MB HiROM,
+from a bank's start (`snes-genld hirom 32 16`); pack.c adds a chunk's offset as a number,
+since pointer arithmetic stays within a bank.
 
 ## 2. How the API is mapped
 
@@ -31,17 +37,34 @@ SNES's layout, 8 palette banks, two 16-colour layers.
 | screen blocks 24-31 | 0x8000-0xBFFF; 64x32 maps as on the GBA |
 | sprite tiles | 0xC000-0xFFFF (512 tiles); packs and the engine have them in the GBA's format, `bmTilesLoadObj` converts |
 | a sprite | 8x8 hardware sprites, one per tile, so that a sprite's tiles are numbered one after the other as with the GBA's 1D mapping |
-| palette banks | 8 for backgrounds, 8 for sprites (a bank number counts modulo 8) |
+| palette banks | 8 for backgrounds, 8 for sprites (a sprite bank number counts modulo 8: the game gives out 0-4; the hit flash 13 and the built-in 14-15 are 5-7) |
+| palette writes | into a copy in RAM, which the vertical blank copies by DMA (the light changes colours every frame) |
+| sprite tiles | 512 (the hardware's most). The player's sheets are streamed: only the frame shown is in sprite memory (`bmSpriteSheetStream`), copied by DMA from the ROM; the rest of sprite memory is the room's |
 | scroll, OAM | kept in RAM and written in the vertical blank |
-| map entries | queued in RAM (2048) and written in the vertical blank; more than 128 in a frame switch the screen off for that frame. `bmMapLoad` touches no hardware register, so that the loops that call it can be optimized |
+| map entries | queued in RAM (2048) and written in the vertical blank; more than 128 in a frame switch the screen off for that frame, as does a queue that is full. `bmMapLoad` touches no hardware register, so that the loops that call it can be optimized |
 | map columns (`bmMapLoadColumn`) | one DMA transfer each in the vertical blank, with the address stepping by 32 words (up to 8 a frame, more become cells) |
-| line scroll (`bmBgSetLineScrollX`) | not yet |
+| line scroll (`bmBgSetLineScrollX`), line tables, windows, colour effects | not yet |
+| affine sprites | drawn as they are, at the same centre (the SNES has no rotated or scaled sprites) |
 
 Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
 
-## 3. What is missing
+## 3. The light
 
-- **Speed.** Full speed (60 frames a second) standing still and while the map scrolls, in the
+Rooms lit by their palettes (lighting.md) work as on the GBA: the cooker bakes each pixel's
+level of light into the room's colours, and every frame the light's flicker picks one of the
+cached palettes. The SNES has 8 background palette banks against the GBA's 15, so the cooker
+takes fewer levels of light where the (colour, level) pairs do not fit (rural street 3 instead
+of 6, Mitsuki's home 2 instead of 3, the park and the shrine path 3 instead of 4; the report
+says so). A light layer (`lighting = layer`) needs a third 16-colour background and blending
+with weights, which mode 1 does not have: those rooms are baked into the palettes instead.
+Sprites are lit by the direction they face, as on the GBA.
+
+## 4. What is missing
+
+- **Speed.** The game merged from `develop` (scripts for everything, figures, the light) runs
+  at about 12 frames a second in the rural street; the script interpreter and 32-bit
+  multiplication take most of it, the light about 7%. The test level of version 0.1 ran at
+  full speed (60 frames a second) standing still and while the map scrolls, in the
   emulator. The worst frame of the scrolling test, where both layers bring in a column, takes
   214 of 228 lines; the average is 153. A build with `-DBM_SNES_STATS` prints the load every
   64 frames (that frame then misses its blank), `-DBM_SNES_SPIKES` the load of each frame
@@ -49,15 +72,18 @@ Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
 - **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - **Save memory**, the live link, the debugger: stubs.
+- **The UI** (the HUD, dialogue boxes, menus) is on a third background, which is not shown.
 - The third background layer (4 colours on the SNES) and line scroll.
+- More than 5 sprite palettes in a room: the rest are not drawn (the engine no longer reloads
+  sprite memory every frame trying).
 
-## 4. Checking the build
+## 5. Checking the build
 
 `tools/check_snes_trace.sh` plays the test level on the PC and on the SNES (in the emulator of
 snes-dk) with the same buttons and compares the state of the player and the scripted objects
 every 8 frames. It found the one difference of the 16-bit int so far (see below).
 
-## 4. What it took in the engine
+## 6. What it took in the engine
 
 - `shared.h`: `BM_PLATFORM_SNES` puts the large tables into the second bank of RAM.
 - `floorDiv` in `collision.c` and `body.c` shifts for the cell sizes 8 and 16 instead of
@@ -70,6 +96,15 @@ every 8 frames. It found the one difference of the 16-bit int so far (see below)
   runs with `bmMapLoad`. `bmMapLoadColumn` is new in the video API; on the GBA and the PC it
   writes the cells one by one, as before.
 - `bmHalVideoLine` on the SNES reads the PPU's line counter.
+- `BM_FIX` multiplies by a 32-bit 256; shifts of `1u` by 16 or more are `(uint32_t)1`
+  (`ui.c`, `game.c`, `actors.c`, `grapple.c`, `light.c`); `labs` for 32-bit values
+  (`puzzle.c`).
+- `ppu.h`: the software PPU's state is left out on the SNES (larger than an object may be).
+- `color.c`: colour correction and `bmPaletteWrite` moved out of `video.c`, which the SNES
+  replaces.
+- `game.h`: 5 sprite palette banks and 512 tiles on the SNES; the player's sheets streamed.
+- `game.c`: a sheet that misses a palette bank while every bank holds one drawn this frame or
+  the last stays missing instead of forgetting and reloading all of sprite memory.
 
 The compiler has a 16-bit `int`. The engine's fixed-width types made that a non-event, with
 one thing to remember: `32 * 1024` is an overflow there.

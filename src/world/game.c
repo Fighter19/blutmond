@@ -224,7 +224,7 @@ static int8_t sheetPlace(BmGame *g)
   int8_t best = -1;
   for (uint8_t k = 0; k < g->sheetCount; k++)
   {
-    if ((g->sheetHeld & (1u << k)) || g->sheetAsked[k] == g->sheetEpoch) continue;
+    if ((g->sheetHeld & ((uint32_t)1 << k)) || g->sheetAsked[k] == g->sheetEpoch) continue;
     bool loaded = g->sheetTile[k] != BM_GAME_NO_TILES, bestLoaded = best >= 0 && g->sheetTile[best] != BM_GAME_NO_TILES;
     if (best < 0 || (bestLoaded && !loaded) || (loaded == bestLoaded && drawnAgo(g, k) > drawnAgo(g, (uint8_t)best))) best = (int8_t)k;
   }
@@ -260,7 +260,7 @@ int8_t bmGameSheetFind(BmGame *g, uint16_t nameId, const char *name)
     g->sheetTile[k] = BM_GAME_NO_TILES;
     g->sheetDrawn[k] = (uint16_t)(g->frame - 0x8000u);   // (not drawn yet)
     g->sheetAsked[k] = g->sheetEpoch;
-    g->sheetHeld &= ~(1u << k);
+    g->sheetHeld &= ~((uint32_t)1 << k);
     return k;
   }
   return -1;
@@ -403,6 +403,13 @@ int8_t bmGameSheetBank(BmGame *g, int8_t sheet, uint8_t palette)
     if (!player) pairSheet[n] = g->bankSheet[b], pairPalette[n++] = g->bankPalette[b];
   }
   if (n == 0) return bank;   // nothing to make room with: it stays missing (counted)
+  // Its tiles fit but no bank is free, and every bank holds a pair drawn this frame or the
+  // last: forgetting them would bring them all back and this one would miss again, every frame
+  // (all of sprite memory copied each time; with few banks, the SNES's). It stays missing
+  // (counted).
+  bool stale = false;
+  for (uint8_t k = 0; k < n; k++) stale |= drawnAgo(g, pairSheet[k]) > 1;
+  if (!stale && g->sheetTile[sheet] != BM_GAME_NO_TILES) return bank;
   // Most recently drawn first (insertion sort: a few pairs).
   for (uint8_t i = 1; i < n; i++)
     for (uint8_t j = i; j > 0 && drawnAgo(g, pairSheet[j]) < drawnAgo(g, pairSheet[j - 1]); j--)
@@ -498,15 +505,22 @@ static void loadBuiltinPalettes(void)
 static void loadPlayerSprites(BmGame *g)
 {
   for (uint8_t i = 0; i < g->playerSheetCount; i++)
-    if (g->playerSheets[i] >= 0) g->sheetHeld &= ~(1u << g->playerSheets[i]);
+    if (g->playerSheets[i] >= 0) g->sheetHeld &= ~((uint32_t)1 << g->playerSheets[i]);
   findPlayer(g);
   g->builtinTile = 0;
   g->tileFloor = BUILTIN_TILES;
   for (uint8_t i = 0; i < g->playerSheetCount; i++)
   {
     BmSpriteSheet *s = &g->sheets[g->playerSheets[i]];
-    g->sheetHeld |= 1u << g->playerSheets[i];
+    g->sheetHeld |= (uint32_t)1 << g->playerSheets[i];
     g->sheetTile[g->playerSheets[i]] = BM_GAME_NO_TILES;
+    if (BM_GAME_STREAM_PLAYER && (uint32_t)g->tileFloor + bmSpriteSheetFrameTiles(s) <= BM_GAME_OBJ_TILES && bmSpriteSheetStream(s, g->tileFloor))
+    {
+      g->sheetTile[g->playerSheets[i]] = g->tileFloor;
+      g->tileFloor = (uint16_t)(g->tileFloor + s->streamTiles);
+      bmSpriteSheetLoadPalette(s, g->playerPalettes[i], i);
+      continue;
+    }
     if ((uint32_t)g->tileFloor + s->tileCount > BM_GAME_OBJ_TILES || bmSpriteSheetLoadTiles(s, g->tileFloor) != BM_SUCCESS) continue;
     g->sheetTile[g->playerSheets[i]] = g->tileFloor;
     g->tileFloor = (uint16_t)(g->tileFloor + s->tileCount);
@@ -544,7 +558,7 @@ static void loadSprites(BmGame *g)
   g->sparkSheet = bmGameSheetFind(g, 0xFFFF, "spark");
   g->debrisSheet = bmGameSheetFind(g, 0xFFFF, "debris");
   g->splashSheet = bmGameSheetFind(g, 0xFFFF, "splash");
-  for (int8_t k = 0; k < (int8_t)g->sheetCount; k++) g->sheetHeld |= 1u << k;
+  for (int8_t k = 0; k < (int8_t)g->sheetCount; k++) g->sheetHeld |= (uint32_t)1 << k;
   loadPlayerSprites(g);
   bindObjectSprites(g);
 

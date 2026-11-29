@@ -118,18 +118,10 @@ Light find(const tmx::Map &map, Report &report)
     }
     if (!set->empty() && l.mode != Mode::Palette) report.warning("lighting", map.path, std::string(key) + " is for lighting = palette");
   }
-  l.levels = std::clamp(std::atoi(map.property("light_levels", "8").c_str()), 2, 16);
   std::string curve = map.property("light_curve", "linear");
-  if (curve == "perceived")
-  {
-    float lo = std::sqrt(l.ambient), hi = std::sqrt(l.ambient + 1.0f);
-    for (int k = 0; k < l.levels; k++)
-    {
-      float s = lo + (hi - lo) * float(k) / float(l.levels - 1);
-      l.levelLight.push_back(std::clamp(s * s - l.ambient, 0.0f, 1.0f));
-    }
-  }
-  else if (curve != "linear") report.error("lighting", map.path, "unknown light_curve '" + curve + "' (linear, perceived)");
+  l.perceived = curve == "perceived";
+  l.setLevels(std::atoi(map.property("light_levels", "8").c_str()));
+  if (curve != "linear" && curve != "perceived") report.error("lighting", map.path, "unknown light_curve '" + curve + "' (linear, perceived)");
   std::string bands = map.property("light_bands", "middle");
   if (bands == "mean") l.bands = Light::Bands::Mean;
   else if (bands == "ramp") l.bands = Light::Bands::Ramp;
@@ -139,6 +131,19 @@ Light find(const tmx::Map &map, Report &report)
   l.directions = std::clamp(std::atoi(map.property("light_directions", "8").c_str()), 1, 64);
   l.tolerance = std::clamp(float(std::atof(map.property("light_tolerance", "0.1").c_str())), 0.0f, 1.0f);
   return l;
+}
+
+void Light::setLevels(int count)
+{
+  levels = std::clamp(count, 2, 16);
+  levelLight.clear();
+  if (!perceived) return;
+  float lo = std::sqrt(ambient), hi = std::sqrt(ambient + 1.0f);
+  for (int k = 0; k < levels; k++)
+  {
+    float s = lo + (hi - lo) * float(k) / float(levels - 1);
+    levelLight.push_back(std::clamp(s * s - ambient, 0.0f, 1.0f));
+  }
 }
 
 int Light::levelFor(float tv, int x, int y, float *pValue) const

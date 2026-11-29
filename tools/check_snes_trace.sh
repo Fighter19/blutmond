@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs tests/snes_trace.c on the PC and on the SNES (in snes-dk's emulator) and compares the
-# two. Needs the SNES pack that tools/build_snes.sh cooks (build-snes/pack.bmpk).
+# two. Needs the SNES pack and linker script that tools/build_snes.sh makes (build-snes/).
 #
 # usage: tools/check_snes_trace.sh SDK [clang options for the SNES build, default -O3 -flto]
 set -e
@@ -10,18 +10,18 @@ shift
 [ $# -eq 0 ] && set -- -O3 -flto
 out=build-snes
 inc="-Isrc/core/public -Isrc/core/private -Isrc/graphics/public -Isrc/hal/public -Isrc/ppu
-     -Isrc/pack -Isrc/world -Isrc/link -Isrc/script -Isrc/sound -Iapps/game"
+     -Isrc/pack -Isrc/world -Isrc/ui -Isrc/link -Isrc/script -Isrc/sound -Isrc/data -Iapps/game"
 
 ${CC:-cc} -O1 -w -DBM_PLATFORM_HOST $inc -Isrc/hal/host tests/snes_trace.c apps/game/autopilot.c \
   src/hal/host/hal_host.c src/ppu/ppu.c src/ppu/ppu_snapshot_part.c src/core/public/*.c \
-  src/pack/pack.c src/world/*.c src/script/*.c src/sound/sound.c src/graphics/public/*.c \
-  -lm -o $out/trace_host
+  src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c src/sound/sound.c \
+  src/sound/sound_room.c src/graphics/public/*.c -lm -o $out/trace_host
 $out/trace_host $out/pack.bmpk > $out/trace_host.txt
 
-"$sdk/bin/snes-clang" "$@" -Wno-c23-extensions -DBM_PLATFORM_SNES $inc -I$out -T hirom-8.ld \
+"$sdk/bin/snes-clang" "$@" -Wno-c23-extensions -DBM_PLATFORM_SNES $inc -I$out -L$out -T game.ld \
   tests/snes_trace.c apps/game/autopilot.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
-  src/core/public/*.c src/pack/pack.c src/world/*.c src/script/*.c \
-  src/graphics/public/backdrop.c src/graphics/public/tilemap.c -o $out/trace.sfc
+  src/core/public/*.c src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c \
+  src/graphics/public/backdrop.c src/graphics/public/tilemap.c src/graphics/public/color.c -o $out/trace.sfc
 "$sdk/bin/snesrun" --frames 100000 $out/trace.sfc > $out/trace_snes.txt
 
 if cmp -s $out/trace_host.txt $out/trace_snes.txt; then

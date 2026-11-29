@@ -37,9 +37,14 @@ typedef struct BmSpriteSheet
   uint8_t pointNameCount;
   // Version 5: per palette slot a normal (s8 x, y, z) and flags (BM_SPRITE_SLOT_*), NULL: none.
   const uint8_t *pNormals;
+  bool native;           // the tiles are in the hardware's own format (the SNES's bit planes)
   // Where it was loaded.
   uint16_t tileBase;
   uint8_t bank;
+  // Streamed (bmSpriteSheetStream): only the frame drawn is in sprite memory, from tileBase on,
+  // its pieces' tiles one after the other; streamTiles is the most a frame takes, shownFrame
+  // the frame there (0xFFFF: none). 0: the whole sheet is loaded.
+  uint16_t streamTiles, shownFrame;
 } BmSpriteSheet;
 
 /// Position in an animation. Plain data, so it can be part of the game state.
@@ -70,6 +75,16 @@ BmResult bmSpriteSheetLoad(BmSpriteSheet *pSheet, uint16_t tileBase, uint8_t ban
 
 /// Its tiles alone into sprite memory at `tileBase` (sets tileBase).
 BmResult bmSpriteSheetLoadTiles(BmSpriteSheet *pSheet, uint16_t tileBase);
+
+/// The most tiles a frame's pieces take (what a streamed sheet needs).
+uint16_t bmSpriteSheetFrameTiles(const BmSpriteSheet *pSheet);
+
+/// Streams the sheet from `tileBase` on (bmSpriteSheetFrameTiles tiles): from now on drawing a
+/// frame first copies its tiles there, if it is not the one there. For a platform with little
+/// sprite memory (the SNES: 512 tiles, which one figure's frames all together can fill); the
+/// tiles must be unpacked. A sheet drawn with two frames in one video frame shows the second's
+/// tiles in both. False (nothing done) if the sheet cannot be streamed.
+bool bmSpriteSheetStream(BmSpriteSheet *pSheet, uint16_t tileBase);
 
 /// Its palette `palette` (0: the default; one it does not have: the default) into OBJ bank
 /// `bank`.

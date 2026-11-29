@@ -61,6 +61,9 @@ BmResult bmSpriteSheetOpen(BmSpriteSheet *s, const BmPack *pPack, uint32_t chunk
   s->pEnd = p + size;
   // Version 2's flags (byte 51): bit 0 the tiles are packed; else they must all be there.
   s->packed = at[0] >= HEADER_SIZE_V2 && size >= HEADER_SIZE_V2 && (p[51] & 1) != 0;
+  s->native = at[0] >= HEADER_SIZE_V2 && size >= HEADER_SIZE_V2 && (p[51] & 2) != 0;
+  s->streamTiles = 0;
+  s->shownFrame = 0xFFFF;
   if (!s->packed && at[5] + (uint32_t)s->tileCount * 32 > size) return BM_ERROR_INVALID_ARGUMENT;
   // Version 2 (sprite-format.md): its frames start behind a longer header with the boxes.
   if (at[0] >= HEADER_SIZE_V2 && size >= HEADER_SIZE_V2)
@@ -202,7 +205,72 @@ BmResult bmSpriteSheetLoadTiles(BmSpriteSheet *s, uint16_t tileBase)
 {
   if ((uint32_t)tileBase + s->tileCount > 1024) return BM_ERROR_INVALID_ARGUMENT;
   s->tileBase = tileBase;
-  return s->packed ? unpackTiles(s, tileBase) : bmTilesLoadObj(tileBase, s->pTiles, (uint32_t)s->tileCount * 32);
+  s->streamTiles = 0;
+  if (s->packed) return unpackTiles(s, tileBase);
+  return s->native ? bmTilesLoadObjNative(tileBase, s->pTiles, (uint32_t)s->tileCount * 32)
+                   : bmTilesLoadObj(tileBase, s->pTiles, (uint32_t)s->tileCount * 32);
+}
+
+// Tiles of a piece by shape (square, wide, tall) and size.
+static const uint8_t s_pieceTiles[3][4] = { { 1, 4, 16, 64 }, { 2, 4, 8, 32 }, { 2, 4, 8, 32 } };
+
+static uint8_t pieceTiles(const uint8_t *pc)
+{
+  uint8_t shape = pc[2] & 3, size = (pc[2] >> 2) & 3;
+  return shape > 2 ? 0 : s_pieceTiles[shape][size];
+}
+
+uint16_t bmSpriteSheetFrameTiles(const BmSpriteSheet *s)
+{
+  uint16_t most = 0;
+  for (uint16_t f = 0; f < s->frameCount; f++)
+  {
+    const uint8_t *fr = s->pFrames + f * FRAME_SIZE;
+    uint16_t first = bmRead16(fr), n = 0;
+    for (uint8_t i = 0; i < fr[2]; i++) n = (uint16_t)(n + pieceTiles(s->pPieces + (first + i) * PIECE_SIZE));
+    if (n > most) most = n;
+  }
+  return most;
+}
+
+bool bmSpriteSheetStream(BmSpriteSheet *s, uint16_t tileBase)
+{
+  if (s->packed) return false;
+  uint16_t n = bmSpriteSheetFrameTiles(s);
+  if (n == 0 || (uint32_t)tileBase + n > 1024) return false;
+  s->tileBase = tileBase;
+  s->streamTiles = n;
+  s->shownFrame = 0xFFFF;
+  return true;
+}
+
+// A streamed sheet: frame `frame`'s tiles into its place, unless they are there.
+static void streamFrame(const BmSpriteSheet *cs, uint16_t frame)
+{
+  BmSpriteSheet *s = (BmSpriteSheet *)cs;   // (what is in sprite memory: not the sheet's data)
+  if (s->streamTiles == 0 || s->shownFrame == frame) return;
+  s->shownFrame = frame;
+  const uint8_t *fr = s->pFrames + frame * FRAME_SIZE;
+  uint16_t first = bmRead16(fr), at = s->tileBase;
+  for (uint8_t i = 0; i < fr[2]; i++)
+  {
+    const uint8_t *pc = s->pPieces + (first + i) * PIECE_SIZE;
+    uint8_t n = pieceTiles(pc);
+    if (n == 0) continue;
+    const uint8_t *from = s->pTiles + (uint32_t)bmRead16(pc + 4) * 32u;
+    if (s->native) bmTilesLoadObjNative(at, from, (uint32_t)n * 32u);
+    else bmTilesLoadObj(at, from, (uint32_t)n * 32u);
+    at = (uint16_t)(at + n);
+  }
+}
+
+// The tile of piece `pc` (the `*pAt`-th tile of the frame's pieces in a streamed sheet; steps it).
+static uint16_t tileOf(const BmSpriteSheet *s, const uint8_t *pc, uint16_t *pAt)
+{
+  if (s->streamTiles == 0) return (uint16_t)(s->tileBase + bmRead16(pc + 4));
+  uint16_t t = (uint16_t)(s->tileBase + *pAt);
+  *pAt = (uint16_t)(*pAt + pieceTiles(pc));
+  return t;
 }
 
 void bmSpriteSheetLoadPalette(const BmSpriteSheet *s, uint8_t palette, uint8_t bank)
@@ -325,21 +393,23 @@ uint8_t bmSpriteSheetDrawFlipped(const BmSpriteSheet *s, uint16_t frame, int32_t
   if (frame >= s->frameCount) return 0;
   static const uint8_t widths[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
   static const uint8_t heights[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
+  streamFrame(s, frame);
   const uint8_t *fr = s->pFrames + frame * FRAME_SIZE;
-  uint16_t first = bmRead16(fr);
+  uint16_t first = bmRead16(fr), at = 0;
   uint8_t used = 0;
   for (uint8_t i = 0; i < fr[2] && used < maxOam; i++)
   {
     const uint8_t *pc = s->pPieces + (first + i) * PIECE_SIZE;
     uint8_t shape = pc[2] & 3, size = (pc[2] >> 2) & 3;
     if (shape > 2) continue;
+    uint16_t tile = tileOf(s, pc, &at);
     int32_t w = widths[shape][size], h = heights[shape][size];
     int32_t dx = (int8_t)pc[0], dy = (int8_t)pc[1];
     int32_t sx = hflip ? x - dx - w : x + dx, sy = vflip ? y - dy - h : y + dy;
     if (sx <= -w || sx >= BM_HAL_SCREEN_WIDTH || sy <= -h || sy >= BM_HAL_SCREEN_HEIGHT) continue;
     BmSprite sprite = {
       .x = (int16_t)sx, .y = (int16_t)sy, .shape = (BmSpriteShape)shape, .size = size,
-      .tile = (uint16_t)(s->tileBase + bmRead16(pc + 4)), .paletteBank = bank, .priority = priority,
+      .tile = tile, .paletteBank = bank, .priority = priority,
       .hflip = hflip, .vflip = vflip, .visible = true,
     };
     bmSpriteSet((uint8_t)(firstOam + used), &sprite);
@@ -365,14 +435,16 @@ uint8_t bmSpriteSheetDrawSheared(const BmSpriteSheet *s, uint16_t frame, int32_t
   bmSpriteSetMatrix(matrix, (int16_t)(65536 / xs), 0, (int16_t)(-ys * 65536 / xs / vs), (int16_t)(65536 / vs));
   static const uint8_t widths[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
   static const uint8_t heights[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
+  streamFrame(s, frame);
   const uint8_t *fr = s->pFrames + frame * FRAME_SIZE;
-  uint16_t first = bmRead16(fr);
+  uint16_t first = bmRead16(fr), at = 0;
   uint8_t used = 0;
   for (uint8_t i = 0; i < fr[2] && used < maxOam; i++)
   {
     const uint8_t *pc = s->pPieces + (first + i) * PIECE_SIZE;
     uint8_t shape = pc[2] & 3, size = (pc[2] >> 2) & 3;
     if (shape > 2) continue;
+    uint16_t tile = tileOf(s, pc, &at);
     int32_t w = widths[shape][size], h = heights[shape][size];
     // The piece's centre, from the anchor, moved as the frame is; the box (2w x 2h) around it.
     int32_t u = (int8_t)pc[0] + w / 2, v = (int8_t)pc[1] + h / 2;
@@ -381,7 +453,7 @@ uint8_t bmSpriteSheetDrawSheared(const BmSpriteSheet *s, uint16_t frame, int32_t
     if (sx <= -2 * w || sx >= BM_HAL_SCREEN_WIDTH || sy <= -2 * h || sy >= BM_HAL_SCREEN_HEIGHT) continue;
     BmSprite sprite = {
       .x = (int16_t)sx, .y = (int16_t)sy, .shape = (BmSpriteShape)shape, .size = size,
-      .tile = (uint16_t)(s->tileBase + bmRead16(pc + 4)), .paletteBank = s->bank, .priority = priority,
+      .tile = tile, .paletteBank = s->bank, .priority = priority,
       .visible = true, .affine = (uint8_t)(matrix + 1),
     };
     bmSpriteSet((uint8_t)(firstOam + used), &sprite);
@@ -398,14 +470,16 @@ uint8_t bmSpriteSheetDrawReflected(const BmSpriteSheet *s, uint16_t frame, int32
   bmSpriteSetMatrix(matrix, (int16_t)(hflip ? -256 : 256), 0, 0, (int16_t)(-(int32_t)squash * 16));
   static const uint8_t widths[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
   static const uint8_t heights[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
+  streamFrame(s, frame);
   const uint8_t *fr = s->pFrames + frame * FRAME_SIZE;
-  uint16_t first = bmRead16(fr);
+  uint16_t first = bmRead16(fr), at = 0;
   uint8_t used = 0;
   for (uint8_t i = 0; i < fr[2] && used < maxOam; i++)
   {
     const uint8_t *pc = s->pPieces + (first + i) * PIECE_SIZE;
     uint8_t shape = pc[2] & 3, size = (pc[2] >> 2) & 3;
     if (shape > 2) continue;
+    uint16_t tile = tileOf(s, pc, &at);
     int32_t w = widths[shape][size], h = heights[shape][size];
     int32_t dx = (int8_t)pc[0], dy = (int8_t)pc[1];
     // The piece's middle where it is drawn, then mirrored in the line (rounded: 1/2 pixel).
@@ -416,7 +490,7 @@ uint8_t bmSpriteSheetDrawReflected(const BmSpriteSheet *s, uint16_t frame, int32
     if (sx <= -2 * w || sx >= BM_HAL_SCREEN_WIDTH || sy <= -2 * h || sy >= BM_HAL_SCREEN_HEIGHT) continue;
     BmSprite sprite = {
       .x = (int16_t)sx, .y = (int16_t)sy, .shape = (BmSpriteShape)shape, .size = size,
-      .tile = (uint16_t)(s->tileBase + bmRead16(pc + 4)), .paletteBank = bank, .priority = priority,
+      .tile = tile, .paletteBank = bank, .priority = priority,
       .visible = true, .affine = (uint8_t)(matrix + 1), .mode = BM_SPRITE_SEMI_TRANSPARENT,
     };
     bmSpriteSet((uint8_t)(firstOam + used), &sprite);

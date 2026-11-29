@@ -184,7 +184,7 @@ static int moveBlock(BmGame *g, uint8_t b, int8_t dx)
   int32_t hw = g->playerParams.halfWidth, h = g->playerParams.height;
   int32_t bx = p->blockX[b], by = p->blockY[b];
   bool against = g->player.onGround && dx != 0 && py - h < by + o->h && py > by + 2 &&
-                 (dx > 0 ? abs(px + hw - bx) <= 1 : abs(px - hw - (bx + o->w)) <= 1);
+                 (dx > 0 ? labs(px + hw - bx) <= 1 : labs(px - hw - (bx + o->w)) <= 1);
   if (!against)
   {
     p->blockPush[b] = 0;

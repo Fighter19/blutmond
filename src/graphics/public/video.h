@@ -76,6 +76,10 @@ BmResult bmTilesLoadBg(uint8_t charBlock, uint16_t tileIndex, const void *pData,
 
 /// Tile data for sprites: `tileIndex` counts 32-byte units from the start of sprite VRAM.
 BmResult bmTilesLoadObj(uint16_t tileIndex, const void *pData, uint32_t size);
+/// The same with tiles in the hardware's own format (a pack cooked for it says so: the SNES's
+/// bit planes, sprite-format.md); on the GBA and the PC that is the format above. The data
+/// must stay where it is until the next bmVideoWaitFrame (it may be copied from there then).
+BmResult bmTilesLoadObjNative(uint16_t tileIndex, const void *pData, uint32_t size);
 
 /// Map entries: tile (bits 0-9), hflip (10), vflip (11), palette bank (12-15).
 BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEntries, uint32_t count);

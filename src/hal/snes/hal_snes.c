@@ -13,8 +13,9 @@
 #include <string.h>
 
 // The engine's heaps. The SNES has 128 KB of RAM in two banks; a heap is at most what one
-// bank has left.
-static uint8_t s_ewram[0x8000] BM_EWRAM_BSS;
+// bank has left. The large one is in the first bank, whose rest is little used (the second
+// has the engine's tables).
+static uint8_t s_ewram[0x8000];
 static uint8_t s_iwram[0x1000];
 
 const char *bmHalPlatformName(void)
@@ -40,32 +41,78 @@ void bmHalVideoInit(void)
 }
 
 // Entries 0-255 are the background colours, 256-511 the sprite colours; the SNES has 128 of
-// each (video_snes.c folds the banks).
-static uint16_t s_backdrop;
+// each. Background banks 8-15 are not there (packs cooked for the SNES use 8); sprite bank n
+// is bank n modulo 8. The colours go to a copy of the palette memory in RAM, which the
+// vertical blank copies (bm_snes_palette_flush): palette memory cannot be written while the
+// picture is drawn, and the light changes colours every frame.
+uint16_t bm_snes_cgram[256];
+uint8_t bm_snes_cgram_first = 255, bm_snes_cgram_last;
+
+static int16_t cgramIndex(uint16_t index)
+{
+  if (index < 128) return (int16_t)index;
+  if (index >= BM_HAL_PALETTE_OBJ_OFFSET && index < BM_HAL_PALETTE_OBJ_OFFSET + 256)
+    return (int16_t)(128 + ((index - BM_HAL_PALETTE_OBJ_OFFSET) & 127));
+  return -1;
+}
 
 void bmHalPaletteWrite(uint16_t index, uint16_t bgr555)
 {
-  if (index == 0) s_backdrop = bgr555;
-  if (index < 128)
-    snes_palette_set((uint8_t)index, bgr555);
-  else if (index >= BM_HAL_PALETTE_OBJ_OFFSET && index < BM_HAL_PALETTE_OBJ_OFFSET + 128)
-    snes_palette_set((uint8_t)(128 + index - BM_HAL_PALETTE_OBJ_OFFSET), bgr555);
+  int16_t i = cgramIndex(index);
+  if (i < 0) return;
+  bm_snes_cgram[i] = bgr555;
+  if ((uint8_t)i < bm_snes_cgram_first) bm_snes_cgram_first = (uint8_t)i;
+  if ((uint8_t)i > bm_snes_cgram_last) bm_snes_cgram_last = (uint8_t)i;
+}
+
+void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t count)
+{
+  for (uint16_t k = 0; k < count; k++) bmHalPaletteWrite((uint16_t)(index + k), pColours[k]);
 }
 
 uint16_t bmHalPaletteRead(uint16_t index)
 {
-  return index == 0 ? s_backdrop : 0;   // the only one that is asked for
+  int16_t i = cgramIndex(index);
+  return i < 0 ? 0 : bm_snes_cgram[i];
 }
+
+// In the vertical blank (or with the screen off): the changed colours to palette memory.
+void bm_snes_palette_flush(void)
+{
+  if (bm_snes_cgram_first > bm_snes_cgram_last) return;
+  uint32_t source = (uint32_t)(uintptr_t)&bm_snes_cgram[bm_snes_cgram_first];
+  REG_CGADD = bm_snes_cgram_first;
+  REG_DMAP(0) = 0x02;   // one register, written twice per colour
+  REG_BBAD(0) = 0x22;
+  REG_A1T(0) = (uint16_t)source;
+  REG_A1B(0) = (uint8_t)(source >> 16);
+  REG_DAS(0) = (uint16_t)((bm_snes_cgram_last - bm_snes_cgram_first + 1u) * 2u);
+  REG_MDMAEN = 0x01;
+  bm_snes_cgram_first = 255;
+  bm_snes_cgram_last = 0;
+}
+
+BmHalScreen bmHalScreen(void)
+{
+  // A television: no colour correction by default (it is for a GBA's own screen).
+  return BM_HAL_SCREEN_PC;
+}
+
+// The 16-bit count of the library, carried on.
+static uint32_t s_frames;
+static uint16_t s_last;
 
 uint32_t bmHalVideoWaitVBlank(void)
 {
-  // The 16-bit count of the library, carried on.
-  static uint32_t s_frames;
-  static uint16_t s_last;
   uint16_t now = snes_wait_vblank();
   s_frames += (uint16_t)(now - s_last);
   s_last = now;
   return s_frames;
+}
+
+uint32_t bmHalVideoFrameCount(void)
+{
+  return s_frames + (uint16_t)(snes_frame_count() - s_last);
 }
 
 uint16_t bmHalInputKeys(void)

@@ -31,7 +31,7 @@ uint32_t bmRoomCount(const BmPack *pPack)
 
 BmResult bmRoomOpen(BmRoom *pRoom, const BmPack *pPack, uint32_t index)
 {
-  static uint32_t s_unpacked[BM_PACK_ROOM_UNPACK_BYTES / 4] BM_EWRAM_BSS;
+  static uint32_t s_unpacked[BM_PACK_ROOM_UNPACK_BUFFER / 4] BM_EWRAM_BSS;
   return bmRoomOpenWith(pRoom, pPack, index, (uint8_t *)s_unpacked, sizeof(s_unpacked));
 }
 
