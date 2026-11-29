@@ -49,6 +49,7 @@ typedef struct SkateGate
   int32_t u, v;           // fix
   int16_t du, dv;         // the way its line runs (256: one)
   int16_t width;          // half, floor pixels
+  int32_t su, sv;         // from the middle to a flag: (du, dv) times the width (fix)
 } SkateGate;
 
 typedef struct SkateRock
@@ -249,6 +250,8 @@ static void enter(BmGame *g)
       floorOf(s, o->x, o->y, &t->u, &t->v);
       gateLine(bmGameObjectProperty(g, o, "along"), &t->du, &t->dv);
       t->width = (int16_t)numberOr(g, o, "width", 20);
+      t->su = (int32_t)t->du * t->width;
+      t->sv = (int32_t)t->dv * t->width;
       break;
     }
   // Facing the first gate.
@@ -420,7 +423,7 @@ static void skate(BmGame *g, uint16_t keys, uint16_t pressed, bool steering)
     const SkateGate *t = &s->gates[k];
     for (int side = -1; side <= 1; side += 2)
     {
-      int32_t h = bounceOff(t->u + side * t->du * t->width, t->v + side * t->dv * t->width, POST_R);
+      int32_t h = bounceOff(side < 0 ? t->u - t->su : t->u + t->su, side < 0 ? t->v - t->sv : t->v + t->sv, POST_R);
       if (h > hit) hit = h;
     }
   }
@@ -614,15 +617,30 @@ uint8_t bmSkateDraw(BmGame *g, uint8_t first, uint8_t max, bool front)
     int32_t x = (s->ox * 256 + (s->u - s->v)) >> 8;
     n = (uint8_t)(n + sprite((uint8_t)(first + n), x - 8 - camX, feet - 4 - camY, BM_SPRITE_WIDE, 0, (uint16_t)(base + T_SHADOW), false));
   }
-  // The flags: in front of the skater those that stand lower on screen.
+  // The flags: in front of the skater those that stand lower on screen. (Where they are on
+  // the room is worked out once a frame: this draws twice, behind and in front.)
+  static int16_t s_flagX[2 * MAX_GATES], s_flagY[2 * MAX_GATES];
+  static uint32_t s_flagFrame = 0xFFFFFFFFu;
+  if (s_flagFrame != g->frame)
+  {
+    s_flagFrame = g->frame;
+    for (uint8_t k = 0; k < s->gateCount; k++)
+    {
+      const SkateGate *t = &s->gates[k];
+      for (uint8_t side = 0; side < 2; side++)
+      {
+        int32_t pu = side == 0 ? t->u - t->su : t->u + t->su, pv = side == 0 ? t->v - t->sv : t->v + t->sv;
+        s_flagX[k * 2 + side] = (int16_t)(s->ox + ((pu - pv) >> 8));
+        s_flagY[k * 2 + side] = (int16_t)(s->oy + ((pu + pv) >> 9));
+      }
+    }
+  }
   for (uint8_t k = 0; k < s->gateCount; k++)
   {
-    const SkateGate *t = &s->gates[k];
     uint16_t tile = (uint16_t)(base + (k < s->next ? T_FLAG_DONE : k > s->next ? T_FLAG_WAIT : (g->frame & 16) ? T_FLAG_NEXT_B : T_FLAG_NEXT_A));
-    for (int side = -1; side <= 1 && n < max; side += 2)
+    for (uint8_t side = 0; side < 2 && n < max; side++)
     {
-      int32_t pu = t->u + side * t->du * t->width, pv = t->v + side * t->dv * t->width;
-      int32_t x = s->ox + ((pu - pv) >> 8), y = s->oy + ((pu + pv) >> 9);
+      int16_t x = s_flagX[k * 2 + side], y = s_flagY[k * 2 + side];
       if ((y > feet) != front) continue;
       n = (uint8_t)(n + sprite((uint8_t)(first + n), x - 1 - camX, y - 15 - camY, BM_SPRITE_TALL, 0, tile, false));
     }

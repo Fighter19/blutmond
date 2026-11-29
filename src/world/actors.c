@@ -375,6 +375,37 @@ static void resetMotion(BmActors *a, uint8_t i);
 // The angle the next object made starts with (spawn_at_point); 0: as its maker faces.
 static uint8_t s_spawnAngle;
 
+// The scripts' drawing on the UI layer (hostCall).
+static void uiCall(BmGame *g, uint32_t api, const int32_t *args)
+{
+  switch (api)
+  {
+  case BM_SCRIPT_API_ui_frame:
+    bmUiFrame(&g->ui, args[0], args[1], args[2], args[3]);
+    break;
+  case BM_SCRIPT_API_ui_label:
+    bmUiLabel(&g->ui, args[0], args[1], bmText(g->pPack, g->language, (uint16_t)args[2]));
+    break;
+  case BM_SCRIPT_API_ui_number:
+    bmUiNumber(&g->ui, args[0], args[1], args[2], (uint8_t)(args[3] < 1 ? 1 : args[3] > 11 ? 11 : args[3]));
+    break;
+  case BM_SCRIPT_API_ui_text:
+    bmUiText(&g->ui, args[0], args[1], args[2], BM_UI_ROWS - args[1], (uint16_t)args[3], NULL, 0);
+    break;
+  case BM_SCRIPT_API_ui_gauge:
+    bmUiGauge(&g->ui, args[0], args[1], args[2], args[3], 100);
+    break;
+  case BM_SCRIPT_API_ui_clear:
+    bmUiClearRect(&g->ui, args[0], args[1], args[2], args[3]);
+    break;
+  case BM_SCRIPT_API_ui_map:
+    bmMapDraw(g, args[0], args[1], args[2], args[3]);
+    break;
+  default:
+    break;
+  }
+}
+
 static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result)
 {
   BmGame *g = pContext;
@@ -616,25 +647,18 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     else bmGamePlayPlayerAnim(g, (uint16_t)args[0]);
     break;
   case BM_SCRIPT_API_ui_frame:
-    bmUiFrame(&g->ui, args[0], args[1], args[2], args[3]);
-    break;
   case BM_SCRIPT_API_ui_label:
-    bmUiLabel(&g->ui, args[0], args[1], bmText(g->pPack, g->language, (uint16_t)args[2]));
-    break;
   case BM_SCRIPT_API_ui_number:
-    bmUiNumber(&g->ui, args[0], args[1], args[2], (uint8_t)(args[3] < 1 ? 1 : args[3] > 11 ? 11 : args[3]));
-    break;
   case BM_SCRIPT_API_ui_text:
-    bmUiText(&g->ui, args[0], args[1], args[2], BM_UI_ROWS - args[1], (uint16_t)args[3], NULL, 0);
-    break;
   case BM_SCRIPT_API_ui_gauge:
-    bmUiGauge(&g->ui, args[0], args[1], args[2], args[3], 100);
+  case BM_SCRIPT_API_ui_clear:
+  case BM_SCRIPT_API_ui_map:
+    // A screen that opened another in this run draws no more (screens.h, runTop).
+    if (i == BM_ACTORS_SCREEN && g->screens.count > g->screens.runTop) break;
+    uiCall(g, api, args);
     break;
   case BM_SCRIPT_API_ui_cleared:
     *result = g->hudDirty;
-    break;
-  case BM_SCRIPT_API_ui_clear:
-    bmUiClearRect(&g->ui, args[0], args[1], args[2], args[3]);
     break;
   case BM_SCRIPT_API_hit_option:
   case BM_SCRIPT_API_hit_knock:
@@ -676,9 +700,6 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     if (i != BM_ACTORS_OWNER && i != BM_ACTORS_ROOM) break;
     g->player.vx = args[0];
     g->player.vy = args[1];
-    break;
-  case BM_SCRIPT_API_ui_map:
-    bmMapDraw(g, args[0], args[1], args[2], args[3]);
     break;
   case BM_SCRIPT_API_map_percent:
     *result = bmMapPercent(g);
@@ -2535,11 +2556,13 @@ static void screenRun(BmGame *g, uint8_t s, BmScriptEvent event, int32_t arg, bo
   const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
   loadScreen(t, s, in, &inst);
-  uint8_t current = a->current, currentSlot = a->currentSlot;
+  uint8_t current = a->current, currentSlot = a->currentSlot, runTop = t->runTop;
   a->current = BM_ACTORS_SCREEN;
   a->currentSlot = s;
+  t->runTop = t->count;
   if (step) bmVmStep(m, host, &inst);
   else bmVmEventWith(m, host, &inst, event, arg);
+  t->runTop = runTop;
   a->current = current;
   a->currentSlot = currentSlot;
   // The screen may have closed itself (or opened another one in its place).

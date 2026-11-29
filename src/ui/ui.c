@@ -450,11 +450,14 @@ void bmUiNumber(BmUi *ui, int col, int row, int32_t value, uint8_t digits)
   int len = 0;
   uint32_t v = value < 0 ? (uint32_t)0 - (uint32_t)value : (uint32_t)value;
   char reversed[11];
+  // (In 16 bits while it fits: a quicker division on the SNES.)
+  for (; v > 0xFFFFu; v /= 10) reversed[len++] = (char)('0' + v % 10);
+  uint16_t w = (uint16_t)v;
   do
   {
-    reversed[len++] = (char)('0' + v % 10);
-    v /= 10;
-  } while (v != 0);
+    reversed[len++] = (char)('0' + w % 10u);
+    w = (uint16_t)(w / 10u);
+  } while (w != 0);
   int need = len + (value < 0);
   int at = 0;
   if (need > digits || digits > 11)
