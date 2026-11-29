@@ -42,7 +42,8 @@ void bmHalVideoInit(void)
 
 // Entries 0-255 are the background colours, 256-511 the sprite colours; the SNES has 128 of
 // each. Background banks 8-15 are not there (packs cooked for the SNES use 8); sprite bank n
-// is bank n modulo 8. The colours go to a copy of the palette memory in RAM, which the
+// is palette 7 - n modulo 8 (colour maths takes sprites of palettes 4-7 only: the game's
+// first banks get them). The colours go to a copy of the palette memory in RAM, which the
 // vertical blank copies (bm_snes_palette_flush): palette memory cannot be written while the
 // picture is drawn, and the light changes colours every frame.
 uint16_t bm_snes_cgram[256];
@@ -52,7 +53,7 @@ static int16_t cgramIndex(uint16_t index)
 {
   if (index < 128) return (int16_t)index;
   if (index >= BM_HAL_PALETTE_OBJ_OFFSET && index < BM_HAL_PALETTE_OBJ_OFFSET + 256)
-    return (int16_t)(128 + ((index - BM_HAL_PALETTE_OBJ_OFFSET) & 127));
+    return (int16_t)(128 + (((7 - ((index - BM_HAL_PALETTE_OBJ_OFFSET) >> 4)) & 7) << 4) + (index & 15));
   return -1;
 }
 

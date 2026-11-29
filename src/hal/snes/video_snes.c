@@ -29,6 +29,7 @@
 #include "video.h"
 
 #include "hal.h"
+#include "ppu.h"
 
 #include <snes.h>
 #include <string.h>
@@ -80,12 +81,17 @@ static uint8_t s_columns;
 void bm_snes_palette_flush(void);
 
 static void flushObjTiles(void);
+static void buildEffects(void);
+static void startHdma(void);
+static uint8_t s_winEnable;
+static BmBlendEffect s_effect;
+static uint16_t s_lineReg[3];
+static const uint16_t *s_win0h;
+static bool s_bldyTable, s_effectsDirty;
 
 // The screen is off until the next frame, so video memory can be written right away.
 static bool s_blanked;
 
-// Brightness per line: 32 dark lines, 160 lines of picture, dark to the end.
-static const uint8_t s_brightnessTable[] = { 32, 0x00, 127, 0x0F, 33, 0x0F, 1, 0x00, 0 };
 
 // Writes the queued columns (in the vertical blank, or with the screen off).
 static void flushColumns(void)
@@ -145,20 +151,24 @@ void bmVideoInit(void)
   REG_BGMODE = 0x01;
   REG_OBSEL = 0x03;       // 8x8 and 16x16 sprites, tiles at word 0x6000
   REG_TM = 0;
-  // Window 1 is the picture; outside of it nothing is drawn and the backdrop is black.
-  REG_WH0 = OFFSET_X;
-  REG_WH1 = OFFSET_X + BM_HAL_SCREEN_WIDTH - 1;
-  REG_W12SEL = 0x33;
-  REG_W34SEL = 0x03;
-  REG_WOBJSEL = 0x23;
-  REG_TMW = 0x17;
-  REG_CGWSEL = 0x40;
-  REG_CGADSUB = 0;
-
+  // Window 2 is the picture; outside of it nothing is drawn, and (without a window of the
+  // API's) the colour window clips the sides to black. The rest: buildEffects.
+  REG_WH2 = OFFSET_X;
+  REG_WH3 = OFFSET_X + BM_HAL_SCREEN_WIDTH - 1;
+  REG_W34SEL = 0;
+  REG_WBGLOG = 0;
+  REG_WOBJLOG = 0;
+  REG_TMW = 0x13;
+  REG_TSW = 0x13;
   REG_DMAP(7) = 0x00;
   REG_BBAD(7) = 0x00;
-  REG_A1T(7) = (uint16_t)(uintptr_t)s_brightnessTable;
-  REG_A1B(7) = (uint8_t)((uintptr_t)s_brightnessTable >> 16);
+  s_winEnable = 0;
+  s_effect = BM_BLEND_NONE;
+  for (uint8_t i = 0; i < 3; i++) s_lineReg[i] = 0;
+  s_win0h = NULL;
+  s_bldyTable = false;
+  buildEffects();
+  s_effectsDirty = false;
 
   for (int i = 0; i < BM_SPRITE_COUNT; i++) s_sprites[i].visible = false;
   s_spriteEnd = 0;
@@ -535,7 +545,7 @@ static void buildOam(void)
       sy = (int16_t)(sy + high * 4);
     }
     uint8_t attributes = (uint8_t)((s->vflip ? 0x80 : 0) | (s->hflip ? 0x40 : 0) | ((3 - s->priority) << 4) |
-                                   ((s->paletteBank & 7) << 1));
+                                   ((7 - (s->paletteBank & 7)) << 1));
     for (uint8_t ty = 0; ty < high && used < OAM_SPRITES; ty++)
     {
       int16_t y = (int16_t)(sy + OFFSET_Y + ty * 8);
@@ -571,32 +581,312 @@ void bmSpriteSetMatrix(uint8_t matrix, int16_t pa, int16_t pb, int16_t pc, int16
   (void)matrix, (void)pa, (void)pb, (void)pc, (void)pd;
 }
 
-// --- Windows, colour effects, line tables (not yet) ------------------------------------------
+// --- Windows, colour effects, line tables --------------------------------------------------
+//
+// The picture is SNES lines 33 to 192 (the line a value of line y of a line table goes to:
+// 33 + y). HDMA does the per-line work:
+//   channel 7  the brightness: dark above and below the picture; a darkening of the whole
+//              picture (the GBA's DARKEN on every layer, also per line with BLDY) is a lower
+//              brightness there, which multiplies as the GBA's does
+//   channel 3  window 1 (the API's window 0): its left and right per line, empty outside its
+//              rows (a WIN0H line table gives the left and right of each line)
+//   channels 4-6  line tables 0-2 of the scroll registers
+// Tables are built while the frame is drawn into the half that is not shown and switched in
+// the vertical blank. Window 2 cuts the picture's sides off. Other colour effects are the
+// SNES's colour maths: DARKEN and BRIGHTEN subtract or add a grey (the GBA's go a share of
+// the way to black or white), ALPHA adds the second targets (the sub screen) at half where
+// the weights are near even, else whole. Sprites take part only with palettes 4-7 there.
+
+#define PICTURE_LINE 33
+#define LINE_TABLE_BYTES (3 + 1 + 80 * 2 + 1 + 80 * 2 + 3 + 1)
+
+static uint8_t s_lineTable[3][2][LINE_TABLE_BYTES] BM_EWRAM_BSS;
+static uint8_t s_lineHalf[3];
+static bool s_lineDirty;
+static uint16_t s_bldy[BM_HAL_SCREEN_HEIGHT] BM_EWRAM_BSS;   // a BLDY line table's values
+static uint16_t s_win0hValues[BM_HAL_SCREEN_HEIGHT] BM_EWRAM_BSS;
+
+static uint8_t s_brightTable[2][3 + 1 + 80 + 1 + 80 + 2 + 1] BM_EWRAM_BSS;
+static uint8_t s_brightHalf;
+static uint8_t s_windowTable[2][LINE_TABLE_BYTES] BM_EWRAM_BSS;
+static uint8_t s_windowHalf;
+
+static uint8_t s_winLeft[2], s_winTop[2], s_winRight[2], s_winBottom[2];
+static uint8_t s_winInside0 = 0x3F, s_winOutside = 0x3F;
+static uint8_t s_first, s_second, s_eva, s_evb, s_evy;
+// The registers buildEffects worked out, written in the vertical blank.
+static uint8_t s_regW12, s_regWobj, s_regTs, s_regCgwsel, s_regCgadsub, s_regColdata = 0xE0;
 
 void bmWindowSet(uint8_t window, uint8_t left, uint8_t top, uint8_t right, uint8_t bottom)
 {
-  (void)window, (void)left, (void)top, (void)right, (void)bottom;
+  if (window > 1) return;
+  s_winLeft[window] = left, s_winTop[window] = top, s_winRight[window] = right, s_winBottom[window] = bottom;
+  s_effectsDirty = true;
 }
 
 void bmWindowEnable(uint8_t mask)
 {
-  (void)mask;
+  if (mask == s_winEnable) return;
+  s_winEnable = mask;
+  s_effectsDirty = true;
 }
 
 void bmWindowLayers(uint8_t inside0, uint8_t inside1, uint8_t outside, uint8_t objWindow)
 {
-  (void)inside0, (void)inside1, (void)outside, (void)objWindow;
+  // Window 1 (the API's) and the OBJ window are not there: what shows inside the first.
+  (void)inside1, (void)objWindow;
+  s_winInside0 = inside0;
+  s_winOutside = outside;
+  s_effectsDirty = true;
 }
 
 void bmBlendSet(BmBlendEffect effect, uint8_t first, uint8_t second, uint8_t eva, uint8_t evb, uint8_t evy)
 {
-  (void)effect, (void)first, (void)second, (void)eva, (void)evb, (void)evy;
+  if (effect == s_effect && first == s_first && second == s_second && eva == s_eva && evb == s_evb && evy == s_evy) return;
+  s_effect = effect, s_first = first, s_second = second, s_eva = eva, s_evb = evb, s_evy = evy;
+  s_effectsDirty = true;
+}
+
+// A line table of 2-byte values: the first for the lines above the picture, one a line for
+// it, the last below it.
+static void buildTable(uint8_t *t, const uint16_t *values, uint16_t add, uint16_t mask)
+{
+  uint16_t v = (uint16_t)((values[0] + add) & mask);
+  t[0] = PICTURE_LINE;
+  t[1] = (uint8_t)v, t[2] = (uint8_t)(v >> 8);
+  uint16_t at = 3;
+  for (uint8_t half = 0; half < 2; half++)
+  {
+    t[at++] = 0x80 | 80;
+    for (uint8_t y = 0; y < 80; y++)
+    {
+      v = (uint16_t)((values[half * 80 + y] + add) & mask);
+      t[at++] = (uint8_t)v;
+      t[at++] = (uint8_t)(v >> 8);
+    }
+  }
+  t[at++] = 1;
+  t[at++] = (uint8_t)v, t[at++] = (uint8_t)(v >> 8);
+  t[at] = 0;
+}
+
+static uint8_t hwLayerOf(uint8_t bg)
+{
+  return bg < BM_BG_COUNT ? s_hw[bg] : NO_LAYER;
 }
 
 BmResult bmVideoSetLineTable(uint8_t slot, uint16_t reg, const uint16_t *pValues)
 {
-  (void)reg, (void)pValues;
-  return slot < BM_HAL_LINE_TABLES ? BM_SUCCESS : BM_ERROR_INVALID_ARGUMENT;
+  if (slot >= BM_HAL_LINE_TABLES) return BM_ERROR_INVALID_ARGUMENT;
+  // Off where it was a window's or a BLDY table.
+  if (s_lineReg[slot] == BM_PPU_WIN0H) s_win0h = NULL, s_effectsDirty = true;
+  if (s_lineReg[slot] == BM_PPU_BLDY) s_bldyTable = false, s_effectsDirty = true;
+  s_lineReg[slot] = 0;
+  s_lineDirty = true;
+  if (pValues == NULL) return BM_SUCCESS;
+  if (reg == BM_PPU_WIN0H)
+  {
+    memcpy(s_win0hValues, pValues, sizeof(s_win0hValues));
+    s_win0h = s_win0hValues;
+    s_lineReg[slot] = reg;
+    s_effectsDirty = true;
+    return BM_SUCCESS;
+  }
+  if (reg == BM_PPU_BLDY)
+  {
+    memcpy(s_bldy, pValues, sizeof(s_bldy));
+    s_bldyTable = true;
+    s_lineReg[slot] = reg;
+    s_effectsDirty = true;
+    return BM_SUCCESS;
+  }
+  if (reg < BM_PPU_BG0HOFS || reg >= BM_PPU_BG0HOFS + 16) return BM_SUCCESS;   // (not here: BLDALPHA and the like)
+  uint8_t bg = (uint8_t)((reg - BM_PPU_BG0HOFS) / 4);
+  bool vertical = (reg & 2) != 0;
+  uint8_t half = (uint8_t)(s_lineHalf[slot] ^ 1);
+  buildTable(s_lineTable[slot][half], pValues, (uint16_t)(vertical ? -(OFFSET_Y + 1) : -OFFSET_X), 0x3FF);
+  s_lineHalf[slot] = half;
+  s_lineReg[slot] = reg;
+  (void)bg;
+  return BM_SUCCESS;
+}
+
+// The brightness for a darkening by evy sixteenths.
+static uint8_t brightnessFor(uint16_t evy)
+{
+  if (evy > 16) evy = 16;
+  return (uint8_t)(15 - (evy * 15 + 8) / 16);
+}
+
+// The registers of the windows and colour effects, and their tables (into the halves not
+// shown; bmVideoWaitFrame switches them in).
+static void buildEffects(void)
+{
+  // Which of the SNES's layers the API's layers in a mask are (bit 0 BG1, 1 BG2, 4 OBJ, 5
+  // the backdrop).
+  uint8_t shownBgs = 0;
+  for (uint8_t bg = 0; bg < BM_BG_COUNT; bg++)
+    if (hwLayerOf(bg) != NO_LAYER && (s_layerMask & (1u << bg))) shownBgs |= (uint8_t)(1u << bg);
+#define HW_MASK(m) ((uint8_t)((((m) & BM_LAYER_OBJ) ? 0x10 : 0) | (((m) & BM_LAYER_BACKDROP) ? 0x20 : 0) | \
+                              ((hwLayerOf(0) != NO_LAYER && ((m) & 1)) ? 1u << hwLayerOf(0) : 0) | \
+                              ((hwLayerOf(1) != NO_LAYER && ((m) & 2)) ? 1u << hwLayerOf(1) : 0) | \
+                              ((hwLayerOf(2) != NO_LAYER && ((m) & 4)) ? 1u << hwLayerOf(2) : 0) | \
+                              ((hwLayerOf(3) != NO_LAYER && ((m) & 8)) ? 1u << hwLayerOf(3) : 0)))
+  bool window = (s_winEnable & 1) != 0;
+
+  // Window 1: rows top to bottom, each line's left and right.
+  if (window)
+  {
+    uint8_t half = (uint8_t)(s_windowHalf ^ 1);
+    uint8_t *t = s_windowTable[half];
+    t[0] = PICTURE_LINE, t[1] = 255, t[2] = 0;
+    uint16_t at = 3;
+    for (uint8_t h = 0; h < 2; h++)
+    {
+      t[at++] = 0x80 | 80;
+      for (uint8_t i = 0; i < 80; i++)
+      {
+        uint8_t y = (uint8_t)(h * 80 + i);
+        uint16_t left = s_winLeft[0], right = s_winRight[0];
+        if (s_win0h != NULL) left = s_win0h[y] >> 8, right = s_win0h[y] & 0xFF;
+        if (y < s_winTop[0] || y >= s_winBottom[0] || left >= right) t[at++] = 255, t[at++] = 0;
+        else t[at++] = (uint8_t)(left + OFFSET_X), t[at++] = (uint8_t)(right + OFFSET_X - 1);
+      }
+    }
+    t[at++] = 1, t[at++] = 255, t[at++] = 0;
+    t[at] = 0;
+    s_windowHalf = half;
+  }
+
+  // Masks: each layer outside window 2 (the picture's sides) off; with window 1 on, inside or
+  // outside it as asked (a nibble a layer: window 1 on, inverted, window 2 on, inverted).
+  uint8_t sel[5];
+  for (uint8_t l = 0; l < 5; l++)
+  {
+    uint8_t bit = l == 4 ? 0x10 : (uint8_t)(1u << l);
+    uint8_t in = HW_MASK(s_winInside0) & bit, out = HW_MASK(s_winOutside) & bit;
+    sel[l] = 0xC;                                    // window 2 on, inverted
+    if (window && in && !out) sel[l] |= 0x3;         // window 1 on, inverted: off outside it
+    else if (window && !in && out) sel[l] |= 0x2;    // window 1 on: off inside it
+  }
+  s_regW12 = (uint8_t)(sel[0] | sel[1] << 4);
+  s_regWobj = (uint8_t)(sel[4] | (window ? 0x20 : 0x80));   // colour window: window 1, else 2
+
+  // Colour maths. Everywhere, or where window 1 says (the effects bit inside and outside it).
+  uint8_t region = 0;   // where maths is kept from happening: 0 nowhere, 1 outside the colour window, 2 inside
+  bool clip = !window;  // the sides black (the colour window is window 2 then); else the backdrop
+  if (window)
+  {
+    bool in = (s_winInside0 & BM_LAYER_EFFECTS) != 0, out = (s_winOutside & BM_LAYER_EFFECTS) != 0;
+    region = in && out ? 0 : in ? 1 : out ? 2 : 3;
+  }
+  uint8_t targets = HW_MASK(s_first);
+  uint8_t bright = 15;
+  bool brightTable = false;
+  uint8_t cgadsub = 0, cgwsel = 0, ts = 0;
+  // (The sprites need not be among the targets: a darkening of the room's backgrounds takes
+  // them along here.)
+  bool whole = (targets & 0x20) && (HW_MASK(shownBgs) & ~targets) == 0 && region == 0;
+  if (s_effect == BM_BLEND_DARKEN && whole)
+  {
+    // The whole picture darker: the brightness (a BLDY table: a brightness a line).
+    if (s_bldyTable) brightTable = true;
+    else bright = brightnessFor(s_evy);
+  }
+  else if (s_effect == BM_BLEND_DARKEN)
+  {
+    // c (16 - evy) / 16 from what the maths has: halving, and taking a grey away (from dark
+    // colours too much: a halving does most of it from 5 sixteenths on).
+    uint16_t evy = s_bldyTable ? s_bldy[80] : s_evy;
+    if (evy > 16) evy = 16;
+    uint8_t k = evy < 5 ? (uint8_t)(evy * 31 / 16) : evy > 8 ? (uint8_t)((evy - 8) * 2) : 0;
+    s_regColdata = (uint8_t)(0xE0 | k);
+    cgadsub = (uint8_t)(0x80 | (evy >= 5 ? 0x40 : 0) | targets);
+  }
+  else if (s_effect == BM_BLEND_BRIGHTEN)
+  {
+    uint16_t evy = s_bldyTable ? s_bldy[80] : s_evy;
+    s_regColdata = (uint8_t)(0xE0 | (evy > 16 ? 16 : evy) * 31 / 16);
+    cgadsub = targets;
+  }
+  else if (s_effect == BM_BLEND_ALPHA)
+  {
+    ts = (uint8_t)(HW_MASK(s_second) & 0x13);
+    bool even = s_eva >= 4 && s_eva <= 12 && s_evb >= 4 && s_evb <= 12;
+    cgadsub = (uint8_t)((even ? 0x40 : 0) | targets);
+    cgwsel = 0x02;   // the sub screen, not the fixed colour
+  }
+  s_regTs = ts;
+  s_regCgwsel = (uint8_t)((clip ? 0x40 : 0) | region << 4 | cgwsel);
+  s_regCgadsub = cgadsub;
+  if (!cgadsub) s_regColdata = 0xE0;
+
+  // The brightness: dark above and below the picture.
+  uint8_t half = (uint8_t)(s_brightHalf ^ 1);
+  uint8_t *t = s_brightTable[half];
+  uint16_t at = 0;
+  t[at++] = PICTURE_LINE, t[at++] = 0x00;
+  if (brightTable)
+  {
+    for (uint8_t h = 0; h < 2; h++)
+    {
+      t[at++] = 0x80 | 80;
+      for (uint8_t i = 0; i < 80; i++) t[at++] = brightnessFor(s_bldy[h * 80 + i]);
+    }
+  }
+  else
+  {
+    t[at++] = 127, t[at++] = bright;
+    t[at++] = 33, t[at++] = bright;
+  }
+  t[at++] = 1, t[at++] = 0x00;
+  t[at] = 0;
+  s_brightHalf = half;
+#undef HW_MASK
+}
+
+// In the vertical blank: the HDMA channels to this frame's tables.
+static void startHdma(void)
+{
+  REG_W12SEL = s_regW12;
+  REG_WOBJSEL = s_regWobj;
+  REG_TS = s_regTs;
+  REG_CGWSEL = s_regCgwsel;
+  REG_CGADSUB = s_regCgadsub;
+  REG_COLDATA = s_regColdata;
+  uint8_t on = 0x80;
+  uint32_t a = (uint32_t)(uintptr_t)s_brightTable[s_brightHalf];
+  REG_A1T(7) = (uint16_t)a;
+  REG_A1B(7) = (uint8_t)(a >> 16);
+  if (s_winEnable & 1)
+  {
+    a = (uint32_t)(uintptr_t)s_windowTable[s_windowHalf];
+    REG_DMAP(3) = 0x01;   // two registers: WH0, WH1
+    REG_BBAD(3) = 0x26;
+    REG_A1T(3) = (uint16_t)a;
+    REG_A1B(3) = (uint8_t)(a >> 16);
+    on |= 0x08;
+  }
+  else
+  {
+    REG_WH0 = 255;
+    REG_WH1 = 0;
+  }
+  for (uint8_t slot = 0; slot < 3; slot++)
+  {
+    uint16_t reg = s_lineReg[slot];
+    if (reg < BM_PPU_BG0HOFS || reg >= BM_PPU_BG0HOFS + 16) continue;
+    uint8_t hw = hwLayerOf((uint8_t)((reg - BM_PPU_BG0HOFS) / 4));
+    if (hw == NO_LAYER) continue;
+    uint8_t ch = (uint8_t)(4 + slot);
+    a = (uint32_t)(uintptr_t)s_lineTable[slot][s_lineHalf[slot]];
+    REG_DMAP(ch) = 0x02;   // one register, written twice
+    REG_BBAD(ch) = (uint8_t)(0x0D + hw * 2 + ((reg & 2) ? 1 : 0));
+    REG_A1T(ch) = (uint16_t)a;
+    REG_A1B(ch) = (uint8_t)(a >> 16);
+    on |= (uint8_t)(1u << ch);
+  }
+  REG_HDMAEN = on;
 }
 
 void bmVideoSetPaletteStream(uint16_t first, uint16_t count, const uint16_t *pRows)
@@ -614,6 +904,11 @@ uint32_t bmVideoWaitFrame(void)
     blank();
     REG_VMAIN = 0x80;
     flushQueue();
+  }
+  if (s_effectsDirty || s_lineDirty)
+  {
+    buildEffects();
+    s_effectsDirty = s_lineDirty = false;
   }
   bool sprites = s_spritesDirty;
   if (sprites)
@@ -658,6 +953,6 @@ uint32_t bmVideoWaitFrame(void)
     s_blanked = false;
     REG_INIDISP = 0x00;
   }
-  REG_HDMAEN = 0x80;
+  startHdma();
   return frame;
 }

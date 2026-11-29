@@ -37,13 +37,16 @@ since pointer arithmetic stays within a bank.
 | screen blocks 24-31 | 0x8000-0xBFFF; 64x32 maps as on the GBA |
 | sprite tiles | 0xC000-0xFFFF (512 tiles); packs and the engine have them in the GBA's format, `bmTilesLoadObj` converts |
 | a sprite | 8x8 hardware sprites, one per tile, so that a sprite's tiles are numbered one after the other as with the GBA's 1D mapping |
-| palette banks | 8 for backgrounds, 8 for sprites (a sprite bank number counts modulo 8: the game gives out 0-4; the hit flash 13 and the built-in 14-15 are 5-7) |
+| palette banks | 8 for backgrounds, 8 for sprites (sprite bank n is palette 7 - n modulo 8: the game gives out banks 0-4; the hit flash 13 and the built-in 14-15 are banks 5-7, palettes 2-0) |
 | palette writes | into a copy in RAM, which the vertical blank copies by DMA (the light changes colours every frame) |
 | sprite tiles | 512 (the hardware's most). The player's sheets are streamed: only the frame shown is in sprite memory (`bmSpriteSheetStream`), copied by DMA from the ROM; the rest of sprite memory is the room's |
 | scroll, OAM | kept in RAM and written in the vertical blank |
 | map entries | queued in RAM (2048) and written in the vertical blank; more than 128 in a frame switch the screen off for that frame, as does a queue that is full. `bmMapLoad` touches no hardware register, so that the loops that call it can be optimized |
 | map columns (`bmMapLoadColumn`) | one DMA transfer each in the vertical blank, with the address stepping by 32 words (up to 8 a frame, more become cells) |
-| line scroll (`bmBgSetLineScrollX`), line tables, windows, colour effects | not yet |
+| picture rows | SNES lines 33 to 192; an HDMA table on the brightness keeps the lines above and below dark |
+| line tables | scroll registers: HDMA channels 4-6, a table built during the frame into the half not shown; WIN0H: window 1's table; BLDY: the brightness table (a darkening of the whole picture) or one grey for all; BLDALPHA: not there |
+| windows | the API's window 0 is window 1 (HDMA channel 3 for its rows); window 1 and the OBJ window are not there. Window 2 cuts the sides off; with a window of the API's on, the sides show the backdrop colour |
+| colour effects | DARKEN of all backgrounds and the backdrop: the brightness, which multiplies as the GBA's does; else colour maths: DARKEN halves and takes a grey away, BRIGHTEN adds a grey, ALPHA adds the sub screen (the second targets), halved where the weights are near even. Sprites take part with palettes 4-7 only: the game's sprite banks 0-4 are palettes 7-3 |
 | affine sprites | drawn as they are, at the same centre (the SNES has no rotated or scaled sprites) |
 
 Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
@@ -73,6 +76,7 @@ Sprites are lit by the direction they face, as on the GBA.
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - **Save memory**, the live link, the debugger: stubs.
 - **The UI** (the HUD, dialogue boxes, menus) is on a third background, which is not shown.
+- **Puddles** reflect through a background of their own: not shown; the puddle is a dark hole.
 - The third background layer (4 colours on the SNES) and line scroll.
 - More than 5 sprite palettes in a room: the rest are not drawn (the engine no longer reloads
   sprite memory every frame trying).
