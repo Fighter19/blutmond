@@ -445,6 +445,17 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
   if (palette >= s->paletteCount) palette = 0;
   for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
     if (g->bankSheet[b] == (uint8_t)sheet && g->bankPalette[b] == palette) return (int8_t)b;
+  // Still drawn with the bank of a sheet of the very same colours (below), as last time.
+  if (palette == 0 && s->paletteCount == 1 && s->pSharedPalette != NULL && s->bank < BM_GAME_BANKS &&
+      g->sheetTile[sheet] != BM_GAME_NO_TILES)
+  {
+    uint8_t o = g->bankSheet[s->bank];
+    if (o != 0xFF && g->bankPalette[s->bank] == 0 && g->sheets[o].paletteCount == 1 && g->sheets[o].pPalette == s->pSharedPalette)
+    {
+      s->tileBase = g->sheetTile[sheet];
+      return (int8_t)s->bank;
+    }
+  }
   // Its tiles first; a sheet that does not fit is not drawn.
   if (g->sheetTile[sheet] == BM_GAME_NO_TILES)
   {
@@ -470,6 +481,7 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
       if (o->paletteCount == 1 && (o->pPalette == s->pPalette || memcmp(o->pPalette, s->pPalette, 32) == 0))
       {
         s->bank = b;
+        s->pSharedPalette = o->pPalette;
         return (int8_t)b;
       }
     }
@@ -680,23 +692,59 @@ static uint8_t playerLayerPaletteNow(const BmGame *g, uint8_t i)
 }
 
 // The player's figure as it stands now: its layers' sheets and pose (figure.h).
+// What the player's pose is worked out from (but the animations' timers): while it stays the
+// same (most frames: an animation step shows for several) the pose is the one of last time.
+typedef struct PoseInput
+{
+  const uint8_t *sheetData[BM_FIGURE_MAX_LAYERS];
+  const BmSpriteSheet *sheets[BM_FIGURE_MAX_LAYERS];
+  uint16_t step[BM_FIGURE_MAX_LAYERS];
+  uint8_t anim[BM_FIGURE_MAX_LAYERS], finished[BM_FIGURE_MAX_LAYERS], angles[BM_FIGURE_MAX_LAYERS];
+  uint16_t figure;
+  uint8_t layerCount, played, left, up;
+} PoseInput;
+
 static void playerPose(const BmGame *g, const BmSpriteSheet *sheets[BM_FIGURE_MAX_LAYERS], BmFigurePose *pose)
 {
-  BmFigure f = g->playerFigure;
+  static PoseInput s_last;
+  static BmFigurePose s_pose;
+  static bool s_have;
+  const BmFigure *figure = &g->playerFigure;
   BmAnimState states[BM_FIGURE_MAX_LAYERS];
-  uint8_t angles[BM_FIGURE_MAX_LAYERS];
+  PoseInput in;
+  memset(&in, 0, sizeof(in));
   bool left = g->player.facing < 0, up = g->player.flipped;
+  in.figure = figure->nameId;
+  in.layerCount = figure->layerCount;
+  in.left = left;
+  in.up = up;
   for (uint8_t i = 0; i < BM_FIGURE_MAX_LAYERS; i++)
   {
-    int8_t s = i < f.layerCount ? layerSheet(g, i) : -1;
+    int8_t s = i < figure->layerCount ? layerSheet(g, i) : -1;
     sheets[i] = s >= 0 ? &g->sheets[s] : NULL;
     const BmFigureLayerState *l = &g->playerLayers[i];
     states[i] = i == 0 ? g->playerAnim : l->anim;
-    angles[i] = bmAngleOfDrawing(l->angle, left, up);
+    in.sheets[i] = sheets[i];
+    in.sheetData[i] = sheets[i] != NULL ? sheets[i]->pData : NULL;
+    in.anim[i] = states[i].anim;
+    in.step[i] = states[i].step;
+    in.finished[i] = states[i].finished;
+    in.angles[i] = bmAngleOfDrawing(l->angle, left, up);
     // A layer a script plays goes its own way.
-    if (i != 0 && (l->flags & BM_LAYER_PLAYED)) f.layers[i].mode = BM_FIGURE_OWN;
+    if (i != 0 && (l->flags & BM_LAYER_PLAYED)) in.played |= (uint8_t)(1u << i);
   }
-  bmFigurePose(&f, sheets, states, angles, left, up, pose);
+  if (s_have && memcmp(&in, &s_last, sizeof(in)) == 0)
+  {
+    *pose = s_pose;
+    return;
+  }
+  BmFigure f = *figure;
+  for (uint8_t i = 1; i < BM_FIGURE_MAX_LAYERS; i++)
+    if (in.played & (1u << i)) f.layers[i].mode = BM_FIGURE_OWN;
+  bmFigurePose(&f, sheets, states, in.angles, left, up, pose);
+  s_last = in;
+  s_pose = *pose;
+  s_have = true;
 }
 
 int32_t bmGameLayerCall(BmGame *g, uint16_t api, const int32_t *args)

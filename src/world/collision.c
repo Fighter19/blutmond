@@ -48,6 +48,18 @@ bool bmCollisionInit(BmCollision *pCollision, const uint8_t *pChunk, uint32_t si
          size >= 8u + (uint32_t)pCollision->width * pCollision->height * 2u;
 }
 
+// Where cell (cx, cy) of the grid is (inside it). On the SNES a chunk of the pack is in one
+// bank (at most 64 KB): the offset fits 16 bits, a quicker multiplication.
+#ifdef BM_PLATFORM_SNES
+typedef uint16_t BmCellIndex;
+#else
+typedef uint32_t BmCellIndex;
+#endif
+static inline BmCellIndex cellOffset(const BmCollision *pCollision, int32_t cx, int32_t cy)
+{
+  return (BmCellIndex)(((BmCellIndex)cy * pCollision->width + (BmCellIndex)cx) * 2u);
+}
+
 void bmCollisionCell(const BmCollision *pCollision, int32_t cx, int32_t cy, uint8_t *pShape, uint8_t *pMaterial)
 {
   if (cx < 0 || cy < 0 || cx >= pCollision->width || cy >= pCollision->height)
@@ -68,7 +80,7 @@ void bmCollisionCell(const BmCollision *pCollision, int32_t cx, int32_t cy, uint
       return;
     }
   }
-  const uint8_t *p = pCollision->pCells + ((uint32_t)cy * pCollision->width + (uint32_t)cx) * 2u;
+  const uint8_t *p = pCollision->pCells + cellOffset(pCollision, cx, cy);
   *pShape = p[0];
   *pMaterial = p[1];
 }
@@ -123,10 +135,24 @@ static int32_t cellFloor(const BmCollision *pCollision, int32_t x, int32_t yFrom
 {
   int32_t cs = pCollision->cellSize;
   int32_t cx = floorDiv(x, cs);
-  for (int32_t cy = floorDiv(yFrom, cs); cy <= floorDiv(yTo, cs); cy++)
+  int32_t cyEnd = floorDiv(yTo, cs);
+  // Inside the grid without overrides (the usual case) the cells are read straight from
+  // their row, a row's step at a time.
+  bool direct = pCollision->overrideCount == 0 && cx >= 0 && cx < pCollision->width;
+  const uint8_t *row = NULL;
+  for (int32_t cy = floorDiv(yFrom, cs); cy <= cyEnd; cy++)
   {
     uint8_t b0, material;
-    bmCollisionCell(pCollision, cx, cy, &b0, &material);
+    if (direct && cy >= 0 && cy < pCollision->height)
+    {
+      if (row == NULL) row = pCollision->pCells + cellOffset(pCollision, cx, cy);
+      b0 = row[0];
+    }
+    else
+    {
+      bmCollisionCell(pCollision, cx, cy, &b0, &material);
+    }
+    if (row != NULL) row += (BmCellIndex)(pCollision->width * 2u);
     if ((b0 & 15) == BM_SHAPE_EMPTY || (b0 & BM_CELL_VFLIP))
     {
       continue;  // ceiling shapes have no floor on top

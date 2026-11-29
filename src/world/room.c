@@ -233,11 +233,19 @@ static int32_t floorDiv8(int32_t v)
   return v >= 0 ? v / 8 : -((-v + 7) / 8);
 }
 
+// v * factor >> 8 (factor fix 24.8) without 64 bits: v * whole + (v * fraction >> 8) is the
+// same (v times the whole part has no fraction to round), for a camera below 2^23 pixels.
+static int32_t parallax(int32_t v, int32_t factor)
+{
+  if (factor == 256) return v;
+  return v * (factor >> 8) + ((v * (factor & 255)) >> 8);
+}
+
 static void updateLayer(const BmRoom *pRoom, BmRoomLayer *pLayer, int32_t cameraX, int32_t cameraY)
 {
   // Layer scroll from the camera and the parallax factor (fix 24.8).
-  int32_t lx = (int32_t)(((int64_t)cameraX * pLayer->parallaxX) >> 8);
-  int32_t ly = (int32_t)(((int64_t)cameraY * pLayer->parallaxY) >> 8);
+  int32_t lx = parallax(cameraX, pLayer->parallaxX);
+  int32_t ly = parallax(cameraY, pLayer->parallaxY);
   int32_t wx = floorDiv8(lx);
   int32_t wy = floorDiv8(ly);
 

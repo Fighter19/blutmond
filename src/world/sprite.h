@@ -41,6 +41,8 @@ typedef struct BmSpriteSheet
   // Where it was loaded.
   uint16_t tileBase;
   uint8_t bank;
+  // The colours of the sheet whose bank it was given last for having the same ones (game.c).
+  const uint8_t *pSharedPalette;
   // Streamed (bmSpriteSheetStream): only the frame drawn is in sprite memory, from tileBase on,
   // its pieces' tiles one after the other; streamTiles is the most a frame takes, shownFrame
   // the frame there (0xFFFF: none). 0: the whole sheet is loaded.

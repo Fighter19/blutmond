@@ -54,11 +54,15 @@
 #define MAP_RUNS_VBLANK 24
 #define OAM_SPRITES 128
 
-static uint8_t s_oam[OAM_SPRITES * 4 + OAM_SPRITES / 4] BM_EWRAM_BSS;
+// A hardware sprite's place (x in the low byte, y in the high) and its tile and attributes.
+typedef struct { uint16_t place, tile; } OamEntry;
+static union { uint8_t b[OAM_SPRITES * 4 + OAM_SPRITES / 4]; OamEntry e[OAM_SPRITES]; } s_oamMemory BM_EWRAM_BSS;
+#define s_oam s_oamMemory.b
+#define s_oamEntries s_oamMemory.e
 static BmSprite s_sprites[BM_SPRITE_COUNT] BM_EWRAM_BSS;
 static bool s_spritesDirty;
 // Sprites from here on have never been shown.
-static uint8_t s_spriteEnd;
+static uint8_t s_spriteEnd, s_visibleCount;   // (sprites from s_spriteEnd on are hidden)
 
 // Per layer of the API: the hardware layer it is on, and its registers' values.
 #define HW_LAYERS 2
@@ -210,6 +214,7 @@ void bmVideoInit(void)
 
   for (int i = 0; i < BM_SPRITE_COUNT; i++) s_sprites[i].visible = false;
   s_spriteEnd = 0;
+  s_visibleCount = 0;
   s_spritesDirty = true;
   for (int i = 0; i < BM_BG_COUNT; i++)
   {
@@ -713,6 +718,7 @@ BmResult bmSpriteSet(uint8_t index, const BmSprite *pSprite)
     bmSpriteHide(index);
     return BM_SUCCESS;
   }
+  if (index >= s_spriteEnd || !s_sprites[index].visible) s_visibleCount++;
   s_sprites[index] = *pSprite;
   if (index >= s_spriteEnd) s_spriteEnd = (uint8_t)(index + 1);
   s_spritesDirty = true;
@@ -723,6 +729,7 @@ void bmSpriteHide(uint8_t index)
 {
   if (index < s_spriteEnd && s_sprites[index].visible)
   {
+    s_visibleCount--;
     s_sprites[index].visible = false;
     s_spritesDirty = true;
   }
@@ -740,9 +747,13 @@ static void buildOam(void)
   memset(s_oam + OAM_SPRITES * 4, 0, OAM_SPRITES / 4);
   int16_t fl = 255, ft = 255, fr = 0, fb = 0;
   const BmSprite *s = s_sprites;
-  for (uint8_t i = 0; i < s_spriteEnd && used < OAM_SPRITES; i++, s++)
+  // (Up to the last sprite shown: those after it are hidden.)
+  uint8_t left = s_visibleCount;
+  for (uint8_t i = 0; left != 0 && i < s_spriteEnd && used < OAM_SPRITES; i++, s++)
   {
-    if (!s->visible || s->mode == BM_SPRITE_OBJ_WINDOW) continue;
+    if (!s->visible) continue;
+    left--;
+    if (s->mode == BM_SPRITE_OBJ_WINDOW) continue;
     uint8_t wide = s_tilesWide[s->shape][s->size], high = s_tilesHigh[s->shape][s->size];
     // An affine sprite's box is twice its size around its centre; there are no rotated or
     // scaled sprites here, so it is drawn as it is, at that centre.
@@ -765,19 +776,37 @@ static void buildOam(void)
                                       ((7 - (s->paletteBank & 7)) << 1)) << 8);
     int16_t rowStep = s->vflip ? -(int16_t)wide : (int16_t)wide, tileStep = s->hflip ? -1 : 1;
     uint16_t rowTile = (uint16_t)(s->tile + (s->vflip ? (high - 1) * wide : 0) + (s->hflip ? wide - 1 : 0));
+    // All of its columns on the screen (most sprites): no test per tile.
+    bool inside = sx >= 0 && sx + 8 * (int16_t)wide <= 256;
     int16_t y = sy;
     for (uint8_t ty = 0; ty < high; ty++, y = (int16_t)(y + 8), rowTile = (uint16_t)(rowTile + rowStep))
     {
       if (y <= -8 || y >= 224) continue;
+      uint16_t place = (uint16_t)((uint16_t)y << 8), tile = rowTile;
+      if (inside)
+      {
+        uint16_t n = wide;
+        if (n > (uint16_t)(OAM_SPRITES - used)) n = (uint16_t)(OAM_SPRITES - used);
+        uint16_t e = used, end = (uint16_t)(used + n);
+        // (x: from 0 to 248, the place's low byte.)
+        place = (uint16_t)(place | (uint16_t)sx);
+        tile = (uint16_t)(tile & 0x1FF);
+        for (; e != end; e++, place = (uint16_t)(place + 8), tile = (uint16_t)((tile + tileStep) & 0x1FF))
+        {
+          s_oamEntries[e].place = place;
+          s_oamEntries[e].tile = (uint16_t)(attributes | tile);
+        }
+        used = (uint8_t)end;
+        if (used == OAM_SPRITES) break;
+        continue;
+      }
       int16_t x = sx;
-      uint16_t tile = rowTile;
       for (uint8_t tx = 0; tx < wide; tx++, x = (int16_t)(x + 8), tile = (uint16_t)(tile + tileStep))
       {
         if (x <= -8 || x >= 256) continue;
         if (used == OAM_SPRITES) break;
-        uint16_t *o = (uint16_t *)&s_oam[used * 4];
-        o[0] = (uint16_t)((uint8_t)x | (uint16_t)y << 8);
-        o[1] = (uint16_t)(attributes | (tile & 0x1FF));
+        s_oamEntries[used].place = (uint16_t)(place | (uint8_t)x);
+        s_oamEntries[used].tile = (uint16_t)(attributes | (tile & 0x1FF));
         if (x < 0) s_oam[OAM_SPRITES * 4 + (used >> 2)] |= (uint8_t)(1 << ((used & 3) * 2));
         used++;
       }
