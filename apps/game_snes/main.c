@@ -36,6 +36,22 @@ int main(void)
 #else
   if (bmGameStart(&s_game, &s_pack, NULL) != BM_SUCCESS) return 3;
 #endif
+#ifdef BM_SNES_SAVE_TEST
+  // For checking the save memory: a count kept in it, one more every start.
+  {
+    uint8_t n = 0;
+    bmHalSaveRead(0x1F00, &n, 1);
+    printf("save test: %u\n", n);
+    n++;
+    bmHalSaveWrite(0x1F00, &n, 1);
+    uint8_t m = 0;
+    bmHalSaveRead(0x1F00, &m, 1);
+    printf("save test: wrote %u, read %u\n", n, m);
+    return 0;
+  }
+#endif
+  // Where the last save point was, as on the GBA.
+  bmGameReadSaveGame(&s_game);
   printf("blutmond: room %s\n", bmGameRoomId(&s_game));
 
   for (;;)

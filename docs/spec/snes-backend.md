@@ -49,6 +49,7 @@ since pointer arithmetic stays within a bank.
 | windows | the API's window 0 is window 1 (HDMA channel 3 for its rows); window 1 and the OBJ window are not there. Window 2 cuts the sides off; with a window of the API's on, the sides show the backdrop colour |
 | colour effects | DARKEN of all backgrounds and the backdrop: the brightness, which multiplies as the GBA's does; else colour maths: DARKEN halves and takes a grey away, BRIGHTEN adds a grey, ALPHA adds the sub screen (the second targets), halved where the weights are near even. Sprites take part with palettes 4-7 only: the game's sprite banks 0-4 are palettes 7-3 |
 | the UI (ui.h: BG 3, char block 2, screen block 25, bank 15) | mode 1's BG3, in front of everything: 4 colours a tile, each tile converted as it comes with one of four BG3 palettes made of the UI's colours (text, frames, then as tiles ask); its new glyphs copied in the vertical blank. Rooms start at palette bank 1 (profile snes, 7 banks), so bank 0's entries are BG3's; entry 0 (the backdrop) is the room's first colour. Sprites in front of everything (priority 0: a speaker's portrait, a marker) would be behind the UI: window 1 cuts the UI out around them (when no effect uses it) |
+| save memory | the cartridge's battery-backed RAM: 8 KB at $30:6000 (a HiROM's), asked for in the header (`tools/build_snes.sh`); the game continues from its last save point as on the GBA. `-DBM_SNES_SAVE_TEST` builds a check that counts starts in it (snes-dk's `retrorun --sram` keeps it between runs) |
 | affine sprites | drawn as they are, at the same centre (the SNES has no rotated or scaled sprites) |
 
 Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
@@ -76,7 +77,7 @@ Sprites are lit by the direction they face, as on the GBA.
   `snesprof`, and a build with `-g` and `llvm-symbolizer`, show where.
 - **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
-- **Save memory**, the live link, the debugger: stubs.
+- The live link, the debugger: stubs.
 - **Puddles** reflect through a background of their own: not shown; the puddle is a dark hole.
 - The third background layer (4 colours on the SNES) and line scroll.
 - More than 5 sprite palettes in a room: the rest are not drawn (the engine no longer reloads

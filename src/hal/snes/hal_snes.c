@@ -174,18 +174,21 @@ uint16_t bmHalInputKeys(void)
   return keys;
 }
 
-// No save memory yet: reads give an empty one, writes are lost.
+// Save memory: the cartridge's battery-backed RAM, 8 KB at $30:6000 (a HiROM's; the header
+// asks for it: tools/build_snes.sh). Bytes beyond it read as empty and are not kept.
+#define SAVE_BYTES 0x2000u
+#define SAVE_RAM ((volatile uint8_t *)0x306000UL)
+
 void bmHalSaveRead(uint32_t offset, void *pData, uint32_t size)
 {
-  (void)offset;
-  memset(pData, 0xFF, (size_t)size);
+  uint8_t *p = pData;
+  for (uint32_t i = 0; i < size; i++) p[i] = offset + i < SAVE_BYTES ? SAVE_RAM[offset + i] : 0xFF;
 }
 
 void bmHalSaveWrite(uint32_t offset, const void *pData, uint32_t size)
 {
-  (void)offset;
-  (void)pData;
-  (void)size;
+  const uint8_t *p = pData;
+  for (uint32_t i = 0; i < size && offset + i < SAVE_BYTES; i++) SAVE_RAM[offset + i] = p[i];
 }
 
 void bmHalLineTableSet(uint32_t slot, uint16_t reg, const uint16_t *pValues)
