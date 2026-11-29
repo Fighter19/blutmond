@@ -1371,8 +1371,9 @@ static int32_t testRead(const char **pName)
 
 // Mode 0: in the vertical blank, right after it starts; 1: ten lines into it; 2: in it with
 // the screen off; 3: in the picture, right after the screen is switched off; 4: the same a
-// line later (as blank() does); 5: in the vertical blank after HDMA was switched off in the
-// picture of the frame before. The screen is dark meanwhile (brightness 0, not off: the
+// line later (as blank() does).
+// (HDMA switched off in the picture is not tested: on a console it spoils the next DMA copy
+// and can stop the console: see blank().) The screen is dark meanwhile (brightness 0, not off: the
 // picture is drawn). Returns how many words were not written; *pLine: the line the write
 // started on.
 static int32_t testVram(uint8_t mode, uint16_t *pLine)
@@ -1383,15 +1384,6 @@ static int32_t testVram(uint8_t mode, uint16_t *pLine)
   REG_INIDISP = 0x80;
   vramRead(TEST_ADDRESS, s_testSave, TEST_WORDS);
   REG_INIDISP = 0x00;
-  if (mode == 5)
-  {
-    // HDMA on as the game has it, switched off in the picture (as blank() did before).
-    startHdma();
-    snes_wait_vblank();
-    uint16_t line;
-    do line = currentLine(); while (line < 100 || line > 160);
-    REG_HDMAEN = 0;
-  }
   snes_wait_vblank();
   if (mode == 1)
   {
@@ -1458,7 +1450,6 @@ bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
   case 5: *pFailed = testVram(3, &line); *pName = testName("VRAM off now l", line); return true;
   case 6: *pFailed = testVram(4, &line); *pName = testName("VRAM off +1 l", line); return true;
   case 7: *pName = "CGRAM"; *pFailed = testCgram(); return true;
-  case 8: *pFailed = testVram(5, &line); *pName = testName("VRAM HDMA off l", line); return true;
   default: return false;
   }
 }
