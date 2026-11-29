@@ -176,11 +176,17 @@ static void nextLine(void)
   while (currentLine() == line) {}
 }
 
+static void brightTableBlank(bool on);
+
 static void blank(void)
 {
   if (s_blanked) return;
   s_blanked = true;
-  REG_HDMAEN = 0;
+  // The screen off for the rest of the frame. The brightness line table (HDMA channel 7) would
+  // switch it on again: its values get the forced blank bit instead. (HDMA is not switched off
+  // in the picture: on a console that spoils a later DMA copy, which emulators do not show;
+  // the engine's self test found it.)
+  brightTableBlank(true);
   REG_INIDISP = 0x80;
   // Video memory takes writes from the next line on: on a console what is written in the rest
   // of this one may be lost (emulators take it at once). The engine's self test checks it
@@ -881,6 +887,21 @@ static uint16_t s_win0hValues[BM_HAL_SCREEN_HEIGHT] BM_EWRAM_BSS;
 
 static uint8_t s_brightTable[2][3 + 1 + 80 + 1 + 80 + 2 + 1] BM_EWRAM_BSS;
 static uint8_t s_brightHalf;
+static uint8_t *s_brightShown;   // the table HDMA reads this frame (startHdma)
+
+// The forced blank bit on (or off again) in each value of the brightness table shown (count,
+// value; or 0x80 | count, then count values; 0 ends it). Brightnesses never have it.
+static void brightTableBlank(bool on)
+{
+  uint8_t *t = s_brightShown;
+  if (t == NULL) return;
+  for (uint16_t i = 0; t[i] != 0 && i < sizeof(s_brightTable[0]);)
+  {
+    uint8_t n = (t[i] & 0x80) ? (uint8_t)(t[i] & 0x7F) : 1;
+    i++;
+    for (uint8_t k = 0; k < n; k++, i++) t[i] = on ? (uint8_t)(t[i] | 0x80) : (uint8_t)(t[i] & 0x7F);
+  }
+}
 static uint8_t s_windowTable[2][LINE_TABLE_BYTES] BM_EWRAM_BSS;
 static uint8_t s_windowHalf;
 
@@ -1142,7 +1163,8 @@ static void startHdma(void)
   REG_CGADSUB = s_regCgadsub;
   REG_COLDATA = s_regColdata;
   uint8_t on = 0x80;
-  uint32_t a = (uint32_t)(uintptr_t)s_brightTable[s_brightHalf];
+  s_brightShown = s_brightTable[s_brightHalf];
+  uint32_t a = (uint32_t)(uintptr_t)s_brightShown;
   REG_A1T(7) = (uint16_t)a;
   REG_A1B(7) = (uint8_t)(a >> 16);
   if ((s_winEnable & 1) || s_frontShown[2] > s_frontShown[0])
@@ -1239,6 +1261,7 @@ uint32_t bmVideoWaitFrame(void)
   if (s_blanked)
   {
     s_blanked = false;
+    brightTableBlank(false);
     REG_INIDISP = 0x00;
   }
   startHdma();
@@ -1327,8 +1350,8 @@ static void testDone(void)
 static int32_t testRead(const char **pName)
 {
   fillPattern(7);
-  REG_HDMAEN = 0;
   snes_wait_vblank();
+  REG_HDMAEN = 0;   // (in the vertical blank: see blank())
   REG_INIDISP = 0x80;
   vramReadRaw(TEST_ADDRESS, s_testSave, TEST_WORDS);
   snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
@@ -1348,17 +1371,27 @@ static int32_t testRead(const char **pName)
 
 // Mode 0: in the vertical blank, right after it starts; 1: ten lines into it; 2: in it with
 // the screen off; 3: in the picture, right after the screen is switched off; 4: the same a
-// line later (as blank() does). The screen is dark meanwhile (brightness 0, not off: the
+// line later (as blank() does); 5: in the vertical blank after HDMA was switched off in the
+// picture of the frame before. The screen is dark meanwhile (brightness 0, not off: the
 // picture is drawn). Returns how many words were not written; *pLine: the line the write
 // started on.
 static int32_t testVram(uint8_t mode, uint16_t *pLine)
 {
   fillPattern(mode);
-  REG_HDMAEN = 0;
   snes_wait_vblank();
+  REG_HDMAEN = 0;   // (in the vertical blank: see blank())
   REG_INIDISP = 0x80;
   vramRead(TEST_ADDRESS, s_testSave, TEST_WORDS);
   REG_INIDISP = 0x00;
+  if (mode == 5)
+  {
+    // HDMA on as the game has it, switched off in the picture (as blank() did before).
+    startHdma();
+    snes_wait_vblank();
+    uint16_t line;
+    do line = currentLine(); while (line < 100 || line > 160);
+    REG_HDMAEN = 0;
+  }
   snes_wait_vblank();
   if (mode == 1)
   {
@@ -1425,6 +1458,7 @@ bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
   case 5: *pFailed = testVram(3, &line); *pName = testName("VRAM off now l", line); return true;
   case 6: *pFailed = testVram(4, &line); *pName = testName("VRAM off +1 l", line); return true;
   case 7: *pName = "CGRAM"; *pFailed = testCgram(); return true;
+  case 8: *pFailed = testVram(5, &line); *pName = testName("VRAM HDMA off l", line); return true;
   default: return false;
   }
 }

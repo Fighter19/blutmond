@@ -13,12 +13,12 @@ event opened() {
 }
 
 function run() {
-  ui_clear(2, 3, 28, 16);
+  ui_clear(2, 3, 28, 16);   // (14 lines of tests from row 3)
   Failed = self_test(3, 3);
-  if Failed == 0 { ui_label(3, 17, "All passed"); }
+  if Failed == 0 { ui_label(3, 18, "All passed"); }
   else {
-    ui_label(3, 17, "Failed:");
-    ui_number(11, 17, Failed, 2);
+    ui_label(3, 18, "Failed:");
+    ui_number(11, 18, Failed, 2);
   }
 }
 
