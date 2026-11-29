@@ -500,13 +500,13 @@ static void presentPalette(BmGame *g, bool all)
   if (all)
   {
     l->cacheSteps = l->flicker != 0 ? BM_LIGHT_CACHE_STEPS : 1;
-    for (uint8_t k = 0; k < l->cacheSteps; k++) shadePalette(g, stepIntensity(l, k), s_paletteCache[k]);
+    for (uint8_t k = 0; k < l->cacheSteps; k++) shadePalette(g, l->stepAt[k] = stepIntensity(l, k), s_paletteCache[k]);
     l->shownStep = -1;
   }
   int8_t k = 0;
   for (uint8_t i = 1; i < l->cacheSteps; i++)
   {
-    int32_t d = stepIntensity(l, i) - l->now, e = stepIntensity(l, (uint8_t)k) - l->now;
+    int32_t d = l->stepAt[i] - l->now, e = l->stepAt[k] - l->now;
     if ((d < 0 ? -d : d) < (e < 0 ? -e : e)) k = (int8_t)i;
   }
   if (k == l->shownStep) return;
@@ -665,6 +665,9 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
 // intensity): the same again, it is not lit again. 0xFFFFFFFF: nothing yet.
 static uint32_t s_objLitAt[BM_GAME_BANKS] BM_EWRAM_BSS, s_objLitFor[BM_GAME_BANKS] BM_EWRAM_BSS;
 
+// The flicker's steps for the sprites (in every mode; the palette mode's are the same).
+static int32_t s_spriteStepAt[BM_LIGHT_CACHE_STEPS] BM_EWRAM_BSS;
+
 static void presentSprites(BmGame *g)
 {
   BmLight *l = &g->light;
@@ -673,10 +676,10 @@ static void presentSprites(BmGame *g)
   int32_t now = l->now;
   if (l->flicker != 0)
   {
-    int32_t base = (int32_t)l->intensity * 4, span = base * (int32_t)l->flicker / 255, best = 0;
+    int32_t best = 0;
     for (int32_t k = 0; k < BM_LIGHT_CACHE_STEPS; k++)
     {
-      int32_t at = base - span + 2 * span * k / (BM_LIGHT_CACHE_STEPS - 1);
+      int32_t at = s_spriteStepAt[k];
       int32_t d = at - now, e = best - now;
       if (k == 0 || (d < 0 ? -d : d) < (e < 0 ? -e : e)) best = at;
     }
@@ -776,6 +779,8 @@ void bmLightPresent(BmGame *g)
     memset(s_objMixedSheet, 0xFF, sizeof(s_objMixedSheet));
     memset(s_objLitAt, 0xFF, sizeof(s_objLitAt));
     memset(s_objLitFor, 0xFF, sizeof(s_objLitFor));
+    int32_t base = (int32_t)l->intensity * 4, span = base * (int32_t)l->flicker / 255;
+    for (int32_t k = 0; k < BM_LIGHT_CACHE_STEPS; k++) s_spriteStepAt[k] = base - span + 2 * span * k / (BM_LIGHT_CACHE_STEPS - 1);
   }
   if (l->mode == BM_LIGHT_PALETTE) presentPalette(g, l->fresh);
   else presentLayer(g, l->fresh);

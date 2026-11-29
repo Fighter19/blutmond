@@ -18,8 +18,8 @@ ${CC:-cc} -O1 -w -DBM_PLATFORM_HOST $inc -Isrc/hal/host tests/snes_trace.c apps/
   src/sound/sound_room.c src/graphics/public/*.c -lm -o $out/trace_host
 $out/trace_host $out/pack.bmpk > $out/trace_host.txt
 
-"$sdk/bin/snes-clang" "$@" -Wno-c23-extensions -DBM_PLATFORM_SNES $inc -I$out -L$out -T game.ld \
-  tests/snes_trace.c apps/game/autopilot.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
+"$sdk/bin/snes-clang" "$@" -Wno-c23-extensions -DBM_PLATFORM_SNES -DBM_NATIVE_STATIC $inc -I$out -L$out -T game.ld \
+  $out/scripts.c tests/snes_trace.c apps/game/autopilot.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
   src/core/public/*.c src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c \
   src/graphics/public/backdrop.c src/graphics/public/tilemap.c src/graphics/public/color.c -o $out/trace.sfc
 "$sdk/bin/snesrun" --frames 100000 $out/trace.sfc > $out/trace_snes.txt

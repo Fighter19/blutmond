@@ -1242,9 +1242,13 @@ static void hostError(void *pContext, BmVmInstance *inst, const char *pWhat, uin
 #endif
 }
 
-static BmVmHost hostOf(BmGame *g)
+static const BmVmHost *hostOf(BmGame *g)
 {
-  return (BmVmHost){ g, hostCall, hostGetVar, hostSetVar, hostFieldChanged, hostWaitOver, hostError };
+  // (Made once: on the SNES, building the seven pointers for every call into a script cost
+  // more than some of the calls.)
+  static BmVmHost s_host = { NULL, hostCall, hostGetVar, hostSetVar, hostFieldChanged, hostWaitOver, hostError };
+  s_host.pContext = g;
+  return &s_host;
 }
 
 // --- Rooms ----------------------------------------------------------------------------------
@@ -1332,6 +1336,22 @@ static void loadNative(BmGame *g)
   s_native = NULL;
   for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++)
     if (a->openChunk[m] >= 0) bmVmModuleSetNative(&a->modules[m], NULL);
+#ifdef BM_NATIVE_STATIC
+  // The scripts compiled into the program itself (the SNES: its code runs from the ROM, there
+  // is nothing to load). Modules it has no code for (a pack other than the one it was made
+  // from) are interpreted.
+  {
+    extern const BmVmNativeImage bm_native_image;
+    s_native = &bm_native_image;
+    for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++)
+    {
+      if (a->openChunk[m] < 0) continue;
+      const BmVmNativeModule *pNative = bmVmNativeFind(s_native, a->openHash[m]);
+      if (pNative != NULL && !bmVmModuleSetNative(&a->modules[m], pNative)) bm_script_errors++;
+    }
+    return;
+  }
+#endif
   int32_t chunk = bmPackFindChunk(g->pPack, BM_CHUNK_MODN, 0);
   if (chunk < 0) return;
   uint32_t size = 0, slotSize = 0;
@@ -1656,7 +1676,7 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
   else a->count = total;
   if (!fresh && !perObject) return;
 
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   for (uint8_t i = 0; i < n; i++)
   {
     if (!fresh && keepObject(g, i)) continue;
@@ -1708,7 +1728,7 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
       if ((a->storeKey[k] & ~0xFFu) == (storeKey(g, i, 0) & ~0xFFu) && field < BM_SCRIPT_MAX_FIELDS) inst.fields[field] = a->storeValue[k];
     }
     a->current = i;
-    bmVmEvent(moduleOf(a, i), &host, &inst, BM_SCRIPT_EVENT_spawn);
+    bmVmEvent(moduleOf(a, i), host, &inst, BM_SCRIPT_EVENT_spawn);
     storeInstance(a, i, &inst);
   }
 }
@@ -1717,7 +1737,7 @@ void bmActorsFrame(BmGame *g)
 {
   BmActors *a = &g->actors;
   if (!a->hasModule) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   uint32_t started = bmHalCycles();
   for (uint8_t i = 0; i < a->count; i++)
   {
@@ -1727,11 +1747,11 @@ void bmActorsFrame(BmGame *g)
     BmVmInstance inst;
     loadInstance(a, i, &inst);
     a->current = i;
-    bmVmEvent(m, &host, &inst, BM_SCRIPT_EVENT_tick);
+    bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_tick);
     bool touching = touchesPlayer(g, i);
-    if (touching && !a->touching[i]) bmVmEvent(m, &host, &inst, BM_SCRIPT_EVENT_touch);
+    if (touching && !a->touching[i]) bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_touch);
     a->touching[i] = touching;
-    bmVmStep(m, &host, &inst);
+    bmVmStep(m, host, &inst);
     storeInstance(a, i, &inst);
   }
   bm_script_cycles += bmHalCycles() - started;
@@ -2005,12 +2025,12 @@ void bmActorsEvent(BmGame *g, uint8_t i, BmScriptEvent event, int32_t arg)
   if (!a->hasModule || i >= a->count || a->gone[i]) return;
   const BmVmModule *m = moduleOf(a, i);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
   loadInstance(a, i, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = i;
-  bmVmEventWith(m, &host, &inst, event, arg);
+  bmVmEventWith(m, host, &inst, event, arg);
   storeInstance(a, i, &inst);
   a->current = current;
   a->currentSlot = currentSlot;
@@ -2077,13 +2097,13 @@ static void slotEvent(BmGame *g, uint8_t slot, BmScriptEvent event, int32_t arg)
   uint16_t c = (uint16_t)t->cls[slot], in = 0;
   const BmVmModule *m = refModule(a, &a->attachRef[slot], c, &in);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
   loadSlot(t, slot, in, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = ownerOf(slot);
   a->currentSlot = slot;
-  bmVmEventWith(m, &host, &inst, event, arg);
+  bmVmEventWith(m, host, &inst, event, arg);
   a->current = current;
   a->currentSlot = currentSlot;
   // The event may have detached or replaced this very attachment.
@@ -2100,12 +2120,12 @@ static void slotFrame(BmGame *g, uint8_t slot)
   uint16_t c = (uint16_t)t->cls[slot], in = 0;
   BmVmModule *m = refModule(a, &a->attachRef[slot], c, &in);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
   loadSlot(t, slot, in, &inst);
   a->current = ownerOf(slot);
   a->currentSlot = slot;
-  bmVmStep(m, &host, &inst);
+  bmVmStep(m, host, &inst);
   if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, &inst);
   // A lifetime ends after the frame's work.
   if (t->lifetime[slot] != 0 && --t->lifetime[slot] == 0)
@@ -2477,14 +2497,14 @@ static void screenRun(BmGame *g, uint8_t s, BmScriptEvent event, int32_t arg, bo
   uint32_t key = t->classKey[s];
   BmVmModule *m = refModule(a, &a->screenRef[s], c, &in);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
   loadScreen(t, s, in, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = BM_ACTORS_SCREEN;
   a->currentSlot = s;
-  if (step) bmVmStep(m, &host, &inst);
-  else bmVmEventWith(m, &host, &inst, event, arg);
+  if (step) bmVmStep(m, host, &inst);
+  else bmVmEventWith(m, host, &inst, event, arg);
   a->current = current;
   a->currentSlot = currentSlot;
   // The screen may have closed itself (or opened another one in its place).

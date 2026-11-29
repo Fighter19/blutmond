@@ -65,13 +65,13 @@ Sprites are lit by the direction they face, as on the GBA.
 ## 4. What is missing
 
 - **Speed.** The game merged from `develop` (scripts for everything, figures, the light) runs
-  at about 12 frames a second in the rural street; the script interpreter and 32-bit
-  multiplication take most of it, the light about 7%. The test level of version 0.1 ran at
-  full speed (60 frames a second) standing still and while the map scrolls, in the
-  emulator. The worst frame of the scrolling test, where both layers bring in a column, takes
-  214 of 228 lines; the average is 153. A build with `-DBM_SNES_STATS` prints the load every
-  64 frames (that frame then misses its blank), `-DBM_SNES_SPIKES` the load of each frame
-  from game frame 160 to 207. `snesrun --profile` and `snesprof` show where the time goes.
+  at about 20 frames a second in the rural street and in the test level (64 game frames in
+  192 to 194 of the screen's), up from 12: the scripts are compiled into the ROM as C (the
+  cooker's `--script-c`, `BM_NATIVE_STATIC`), story flags keep their names' hashes, the light
+  works out its flicker steps once a room, and the compiler and runtime multiply and copy
+  faster. What is left is spread thin: scripts and their host about a quarter, the light and
+  the sprites a sixth each, the player's physics a tenth. `snesrun --profile --calls` with
+  `snesprof`, and a build with `-g` and `llvm-symbolizer`, show where.
 - **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - **Save memory**, the live link, the debugger: stubs.

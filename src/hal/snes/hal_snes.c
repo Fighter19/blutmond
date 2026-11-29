@@ -68,7 +68,23 @@ void bmHalPaletteWrite(uint16_t index, uint16_t bgr555)
 
 void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t count)
 {
-  for (uint16_t k = 0; k < count; k++) bmHalPaletteWrite((uint16_t)(index + k), pColours[k]);
+  // A bank (16 entries) at a time: within one the entries follow each other here too.
+  while (count != 0)
+  {
+    uint16_t n = (uint16_t)(16 - (index & 15));
+    if (n > count) n = count;
+    int16_t i = cgramIndex(index);
+    if (i >= 0)
+    {
+      uint16_t *to = &bm_snes_cgram[i];
+      for (uint16_t k = 0; k < n; k++) to[k] = pColours[k];
+      if ((uint8_t)i < bm_snes_cgram_first) bm_snes_cgram_first = (uint8_t)i;
+      if ((uint8_t)(i + n - 1) > bm_snes_cgram_last) bm_snes_cgram_last = (uint8_t)(i + n - 1);
+    }
+    index = (uint16_t)(index + n);
+    pColours += n;
+    count = (uint16_t)(count - n);
+  }
 }
 
 uint16_t bmHalPaletteRead(uint16_t index)

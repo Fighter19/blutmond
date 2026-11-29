@@ -52,6 +52,11 @@ void bmReflectEnterRoom(BmGame *g)
   const BmObjectView *puddle = NULL;
   for (uint16_t i = 0; i < g->objectCount && puddle == NULL; i++)
     if (g->objects[i].kind == BM_OBJECT_PUDDLE && g->objects[i].w > 0 && g->objects[i].h > 0) puddle = &g->objects[i];
+#ifdef BM_PLATFORM_SNES
+  // No background is free there (two of 16 colours, both the room's): no reflection, the
+  // ground as drawn.
+  puddle = NULL;
+#endif
   // A free background: the room's layers take the first ones, the UI the last.
   if (puddle == NULL || g->room.layerCount >= BM_UI_BG)
   {

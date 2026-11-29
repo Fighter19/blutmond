@@ -602,7 +602,6 @@ void bmSpriteSetMatrix(uint8_t matrix, int16_t pa, int16_t pb, int16_t pc, int16
 
 static uint8_t s_lineTable[3][2][LINE_TABLE_BYTES] BM_EWRAM_BSS;
 static uint8_t s_lineHalf[3];
-static bool s_lineDirty;
 static uint16_t s_bldy[BM_HAL_SCREEN_HEIGHT] BM_EWRAM_BSS;   // a BLDY line table's values
 static uint16_t s_win0hValues[BM_HAL_SCREEN_HEIGHT] BM_EWRAM_BSS;
 
@@ -651,23 +650,19 @@ void bmBlendSet(BmBlendEffect effect, uint8_t first, uint8_t second, uint8_t eva
 // it, the last below it.
 static void buildTable(uint8_t *t, const uint16_t *values, uint16_t add, uint16_t mask)
 {
-  uint16_t v = (uint16_t)((values[0] + add) & mask);
+  // (Words stored as words: the processor does not care for their alignment.)
   t[0] = PICTURE_LINE;
-  t[1] = (uint8_t)v, t[2] = (uint8_t)(v >> 8);
-  uint16_t at = 3;
-  for (uint8_t half = 0; half < 2; half++)
-  {
-    t[at++] = 0x80 | 80;
-    for (uint8_t y = 0; y < 80; y++)
-    {
-      v = (uint16_t)((values[half * 80 + y] + add) & mask);
-      t[at++] = (uint8_t)v;
-      t[at++] = (uint8_t)(v >> 8);
-    }
-  }
-  t[at++] = 1;
-  t[at++] = (uint8_t)v, t[at++] = (uint8_t)(v >> 8);
-  t[at] = 0;
+  *(uint16_t *)(t + 1) = (uint16_t)((values[0] + add) & mask);
+  uint16_t *w = (uint16_t *)(t + 4);
+  t[3] = 0x80 | 80;
+  for (uint8_t y = 0; y < 80; y++) w[y] = (uint16_t)((values[y] + add) & mask);
+  w = (uint16_t *)(t + 4 + 160 + 1);
+  t[4 + 160] = 0x80 | 80;
+  for (uint8_t y = 0; y < 80; y++) w[y] = (uint16_t)((values[80 + y] + add) & mask);
+  uint8_t *end = t + 4 + 160 + 1 + 160;
+  end[0] = 1;
+  *(uint16_t *)(end + 1) = w[79];
+  end[3] = 0;
 }
 
 static uint8_t hwLayerOf(uint8_t bg)
@@ -682,7 +677,6 @@ BmResult bmVideoSetLineTable(uint8_t slot, uint16_t reg, const uint16_t *pValues
   if (s_lineReg[slot] == BM_PPU_WIN0H) s_win0h = NULL, s_effectsDirty = true;
   if (s_lineReg[slot] == BM_PPU_BLDY) s_bldyTable = false, s_effectsDirty = true;
   s_lineReg[slot] = 0;
-  s_lineDirty = true;
   if (pValues == NULL) return BM_SUCCESS;
   if (reg == BM_PPU_WIN0H)
   {
@@ -702,12 +696,12 @@ BmResult bmVideoSetLineTable(uint8_t slot, uint16_t reg, const uint16_t *pValues
   }
   if (reg < BM_PPU_BG0HOFS || reg >= BM_PPU_BG0HOFS + 16) return BM_SUCCESS;   // (not here: BLDALPHA and the like)
   uint8_t bg = (uint8_t)((reg - BM_PPU_BG0HOFS) / 4);
+  if (hwLayerOf(bg) == NO_LAYER) return BM_SUCCESS;   // (a background not shown)
   bool vertical = (reg & 2) != 0;
   uint8_t half = (uint8_t)(s_lineHalf[slot] ^ 1);
   buildTable(s_lineTable[slot][half], pValues, (uint16_t)(vertical ? -(OFFSET_Y + 1) : -OFFSET_X), 0x3FF);
   s_lineHalf[slot] = half;
   s_lineReg[slot] = reg;
-  (void)bg;
   return BM_SUCCESS;
 }
 
@@ -905,10 +899,10 @@ uint32_t bmVideoWaitFrame(void)
     REG_VMAIN = 0x80;
     flushQueue();
   }
-  if (s_effectsDirty || s_lineDirty)
+  if (s_effectsDirty)
   {
     buildEffects();
-    s_effectsDirty = s_lineDirty = false;
+    s_effectsDirty = false;
   }
   bool sprites = s_spritesDirty;
   if (sprites)

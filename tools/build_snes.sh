@@ -18,6 +18,8 @@ mkdir -p $out
 cmake --build "$host" --target game_snes_pack > $out/cook.log
 cp "$host/game_snes.bmpk" $out/pack.bmpk
 cp "$host/game_snes_report.txt" $out/report.txt
+# The scripts as C, compiled into the ROM (BM_NATIVE_STATIC): their image in the read-only data.
+sed 's/section(".bmhead"), //' "$host/game_snes_scripts.c" > $out/scripts.c
 # A 2 MB HiROM: code and constants in the first 16 banks of 64 KB, the pack (read in place,
 # in one piece; no chunk crosses a bank) in the 16 after them.
 python3 "$sdk/bin/snes-genld" hirom 32 16 > $out/game.ld
@@ -25,8 +27,8 @@ python3 "$sdk/bin/snes-genld" hirom 32 16 > $out/game.ld
 inc="-Isrc/core/public -Isrc/core/private -Isrc/graphics/public -Isrc/hal/public
      -Isrc/ppu -Isrc/pack -Isrc/world -Isrc/ui -Isrc/link -Isrc/script -Isrc/sound -Isrc/data"
 "$sdk/bin/snes-clang" ${BM_SNES_OPT:--O3 -flto} -Wall -Wextra -Wno-c23-extensions -DBM_PLATFORM_SNES \
-  $inc -I$out -L$out -T game.ld ${BM_SNES_FLAGS} \
-  apps/game_snes/main.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
+  $inc -I$out -L$out -T game.ld -DBM_NATIVE_STATIC ${BM_SNES_FLAGS} \
+  $out/scripts.c apps/game_snes/main.c src/hal/snes/*.c src/hal/snes/embed_pack.s \
   src/core/public/*.c src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c \
   src/graphics/public/backdrop.c src/graphics/public/tilemap.c src/graphics/public/color.c \
   -o $out/game.sfc
