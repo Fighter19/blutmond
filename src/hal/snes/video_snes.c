@@ -741,6 +741,8 @@ static const uint8_t s_tilesHigh[3][4] = { { 1, 2, 4, 8 }, { 1, 1, 2, 4 }, { 2, 
 
 // Builds the hardware sprites from the sprites of the API: each tile of a sprite is an 8x8
 // one. (Tile numbers and places step from tile to tile; two bytes are stored at a time.)
+extern const uint8_t bm_snes_obj_palette[16];   // (hal_snes.c)
+
 static void buildOam(void)
 {
   uint8_t used = 0;
@@ -773,7 +775,7 @@ static void buildOam(void)
       if (b > fb) fb = b;
     }
     uint16_t attributes = (uint16_t)(((s->vflip ? 0x80 : 0) | (s->hflip ? 0x40 : 0) | ((3 - s->priority) << 4) |
-                                      ((7 - (s->paletteBank & 7)) << 1)) << 8);
+                                      (bm_snes_obj_palette[s->paletteBank & 15] << 1)) << 8);
     int16_t rowStep = s->vflip ? -(int16_t)wide : (int16_t)wide, tileStep = s->hflip ? -1 : 1;
     uint16_t rowTile = (uint16_t)(s->tile + (s->vflip ? (high - 1) * wide : 0) + (s->hflip ? wide - 1 : 0));
     // All of its columns on the screen (most sprites): no test per tile.

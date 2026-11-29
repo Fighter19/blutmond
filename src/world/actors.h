@@ -79,6 +79,12 @@ typedef struct BmActors
   uint32_t keepClass[BM_ACTORS_MAX], keepModule[BM_ACTORS_MAX], keepLayout[BM_ACTORS_MAX], keepState[BM_ACTORS_MAX];
   uint8_t object[BM_ACTORS_MAX];       // index into the game's objects; 0xFF: made at run time
   uint8_t roomCount;                   // the room's objects; those made at run time come after
+  // Which of the game's objects an actor has (bmActorsOwnObject), worked out once for the
+  // actors there are: ownedEpoch counts the rooms entered, ownedFor is it and the count it was
+  // worked out for.
+  uint8_t owned[(64 + 7) / 8];
+  uint16_t ownedEpoch, ownedFor;
+  uint8_t ownedCount;
   int8_t sheet[BM_ACTORS_MAX];         // sprite sheet, or -1
   int32_t homeX[BM_ACTORS_MAX], homeY[BM_ACTORS_MAX];
   uint8_t pendingDoor;                 // object index + 1 of a door to go through after the frame

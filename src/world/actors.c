@@ -1607,6 +1607,7 @@ static uint8_t startPalette(BmGame *g, uint8_t i)
 void bmActorsEnterRoom(BmGame *g, bool fresh)
 {
   BmActors *a = &g->actors;
+  a->ownedEpoch++;
   a->pendingDoor = 0;
   uint32_t hash = loadModules(g);
   // State made with other scripts does not fit these: start the objects anew - unless single
@@ -1765,6 +1766,10 @@ void bmActorsFrame(BmGame *g)
   }
 }
 
+// How far a frame's pieces reach from the anchor: at most an offset (-128 to 127) and a piece
+// (64 pixels); a figure scaled up (set_scale) with pieces that far out might show late.
+#define BM_ACTORS_DRAW_REACH (128 + 64)
+
 uint8_t bmActorsDraw(BmGame *g, uint8_t firstOam, uint8_t maxOam, bool front)
 {
   BmActors *a = &g->actors;
@@ -1783,6 +1788,14 @@ uint8_t bmActorsDraw(BmGame *g, uint8_t firstOam, uint8_t maxOam, bool front)
       bmSpriteSet((uint8_t)(firstOam + used), &b);
       used++;
       continue;
+    }
+    // Far off the screen (farther than a frame's pieces reach from its anchor): not drawn, and
+    // no bank asked for (there are few: the SNES's).
+    {
+      int32_t sx = BM_FIX_INT(a->x[i]) - g->room.cameraX, sy = BM_FIX_INT(a->y[i]) - g->room.cameraY;
+      if (sx < -BM_ACTORS_DRAW_REACH || sx > BM_HAL_SCREEN_WIDTH + BM_ACTORS_DRAW_REACH || sy < -BM_ACTORS_DRAW_REACH ||
+          sy > BM_HAL_SCREEN_HEIGHT + BM_ACTORS_DRAW_REACH)
+        continue;
     }
     // Its palette's bank (given out the first time in the room); one that does not fit: not drawn.
     int8_t bank = bmGameSheetBank(g, a->sheet[i], a->palette[i]);
@@ -2038,11 +2051,25 @@ void bmActorsEvent(BmGame *g, uint8_t i, BmScriptEvent event, int32_t arg)
 bool bmActorsOwnObject(const BmGame *g, uint16_t objectIndex)
 {
   const BmActors *a = &g->actors;
-  for (uint8_t i = 0; a->hasModule && i < a->count; i++)
+  if (!a->hasModule) return false;
+  if (objectIndex >= sizeof(a->owned) * 8)
   {
-    if (a->object[i] == objectIndex) return true;
+    for (uint8_t i = 0; i < a->count; i++)
+      if (a->object[i] == objectIndex) return true;
+    return false;
   }
-  return false;
+  // (The objects of the actors change as a room is entered and as actors are made, which adds
+  // to the count or takes a place of one made at run time: none of the room's.)
+  BmActors *w = (BmActors *)a;
+  if (a->ownedFor != a->ownedEpoch || a->ownedCount != a->count)
+  {
+    memset(w->owned, 0, sizeof(w->owned));
+    for (uint8_t i = 0; i < a->count; i++)
+      if (a->object[i] < sizeof(a->owned) * 8) w->owned[a->object[i] >> 3] |= (uint8_t)(1u << (a->object[i] & 7));
+    w->ownedFor = a->ownedEpoch;
+    w->ownedCount = a->count;
+  }
+  return (a->owned[objectIndex >> 3] >> (objectIndex & 7)) & 1;
 }
 
 // --- Attachments (attachments.h) ------------------------------------------------------------

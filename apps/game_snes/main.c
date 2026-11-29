@@ -88,10 +88,10 @@ int main(void)
     if ((s_game.frame & 63) == 0)
     {
       extern uint16_t bm_snes_vblank_overruns, bm_snes_vblank_last;
-      printf("frame %lu: 64 in %lu, load peak %lu average %lu, x %ld, blank work to line %u, over %u\n",
+      printf("frame %lu: 64 in %lu, load peak %lu average %lu, x %ld, blank work to line %u, over %u, sprite misses %u\n",
              (unsigned long)s_game.frame, (unsigned long)(videoFrame - s_last), (unsigned long)s_peak,
              (unsigned long)(s_lines / 64), (long)(s_game.player.x >> 8), (unsigned)bm_snes_vblank_last,
-             (unsigned)bm_snes_vblank_overruns);
+             (unsigned)bm_snes_vblank_overruns, (unsigned)s_game.spriteMisses);
       bm_snes_vblank_last = 0;
       s_last = videoFrame;
       s_lines = s_peak = 0;

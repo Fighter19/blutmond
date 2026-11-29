@@ -3,6 +3,9 @@
  * Copyright (C) 2025 Blutmond contributors
  */
 #include "game.h"
+#ifdef BM_DEBUG_MISSES
+#include <stdio.h>
+#endif
 
 #include "data.h"
 #include "commands.h"
@@ -379,10 +382,68 @@ static uint16_t drawnAgo(const BmGame *g, uint8_t sheet)
   return (uint16_t)((uint16_t)g->frame - g->sheetDrawn[sheet]);
 }
 
+static int8_t sheetBankGiven(BmGame *g, int8_t sheet, uint8_t palette);
+static int8_t sheetBankTry(BmGame *g, int8_t sheet, uint8_t palette);
+
+// The bank a sheet already has, or -1. Small, so that it is quick (the frames draw sprites
+// many times with the banks given): it saves no registers; the rest is sheetBankGiven.
+static inline int8_t bankHeld(BmGame *g, int8_t sheet, uint8_t palette)
+{
+  for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+    if (g->bankSheet[b] == (uint8_t)sheet && g->bankPalette[b] == palette) return (int8_t)b;
+  // Drawn with the bank of a sheet of the very same colours (sheetBank), as last time.
+  BmSpriteSheet *s = &g->sheets[sheet];
+  if (palette == 0 && s->pSharedPalette != NULL && s->bank < BM_GAME_BANKS && g->sheetTile[sheet] != BM_GAME_NO_TILES)
+  {
+    uint8_t o = g->bankSheet[s->bank];
+    if (o != 0xFF && g->bankPalette[s->bank] == 0 && g->sheets[o].pPalette == s->pSharedPalette && s->paletteCount == 1 &&
+        g->sheets[o].paletteCount == 1)
+    {
+      s->tileBase = g->sheetTile[sheet];
+      return (int8_t)s->bank;
+    }
+  }
+  return -1;
+}
+
 int8_t bmGameSheetBank(BmGame *g, int8_t sheet, uint8_t palette)
 {
   if (sheet < 0 || (uint8_t)sheet >= g->sheetCount) return -1;
   if (palette >= g->sheets[sheet].paletteCount) palette = 0;
+  int8_t held = bankHeld(g, sheet, palette);
+  if (held >= 0)
+  {
+    noteUsed(g, sheet);
+    return held;
+  }
+  return sheetBankGiven(g, sheet, palette);
+}
+
+__attribute__((noinline)) static int8_t sheetBankGiven(BmGame *g, int8_t sheet, uint8_t palette)
+{
+  // A sheet that found no room stays missing a few frames before it is tried again: while every
+  // bank is in use it would not find any, and trying costs (on the SNES) as much as drawing it.
+  static int8_t s_missSheet = -1;
+  static uint8_t s_missPalette;
+  static uint16_t s_missFrame;
+  if (sheet == s_missSheet && palette == s_missPalette && (uint16_t)((uint16_t)g->frame - s_missFrame) < 8)
+  {
+    g->spriteMisses++;
+    return -1;
+  }
+  int8_t got = sheetBankTry(g, sheet, palette);
+  if (got < 0)
+  {
+    s_missSheet = sheet;
+    s_missPalette = palette;
+    s_missFrame = (uint16_t)g->frame;
+  }
+  else if (sheet == s_missSheet) s_missSheet = -1;
+  return got;
+}
+
+static int8_t sheetBankTry(BmGame *g, int8_t sheet, uint8_t palette)
+{
   uint16_t misses = g->spriteMisses;
   int8_t bank = sheetBank(g, sheet, palette);
   if (g->spriteMisses == misses)
@@ -403,6 +464,24 @@ int8_t bmGameSheetBank(BmGame *g, int8_t sheet, uint8_t palette)
     if (!player) pairSheet[n] = g->bankSheet[b], pairPalette[n++] = g->bankPalette[b];
   }
   if (n == 0) return bank;   // nothing to make room with: it stays missing (counted)
+  // Only a bank short (its tiles are there or fit): the bank of the pair drawn longest ago is
+  // given to it, if that was not drawn this frame or the last. No tiles move: forgetting all
+  // would copy all of sprite memory again, which takes the SNES several frames, the sprites
+  // shown meanwhile with other tiles.
+  const BmSpriteSheet *s = &g->sheets[sheet];
+  if (g->sheetTile[sheet] != BM_GAME_NO_TILES || (uint32_t)g->tileNext + s->tileCount <= BM_GAME_OBJ_TILES)
+  {
+    uint8_t oldest = 0;
+    for (uint8_t k = 1; k < n; k++)
+      if (drawnAgo(g, pairSheet[k]) > drawnAgo(g, pairSheet[oldest])) oldest = k;
+    if (drawnAgo(g, pairSheet[oldest]) <= 1) return bank;   // all in use: it stays missing (counted)
+    for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+      if (g->bankSheet[b] == pairSheet[oldest] && g->bankPalette[b] == pairPalette[oldest]) g->bankSheet[b] = 0xFF;
+    g->spriteMisses = misses;
+    bank = sheetBank(g, sheet, palette);
+    if (bank >= 0) noteUsed(g, sheet);
+    return bank;
+  }
   // Its tiles fit but no bank is free, and every bank holds a pair drawn this frame or the
   // last: forgetting them would bring them all back and this one would miss again, every frame
   // (all of sprite memory copied each time; with few banks, the SNES's). It stays missing
@@ -461,6 +540,9 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
   {
     if ((uint32_t)g->tileNext + s->tileCount > BM_GAME_OBJ_TILES || bmSpriteSheetLoadTiles(s, g->tileNext) != BM_SUCCESS)
     {
+#ifdef BM_DEBUG_MISSES
+      printf("miss tiles sheet %d (%s) next %u count %u\n", sheet, bmPackString(g->pPack, s->nameId), g->tileNext, s->tileCount);
+#endif
       g->spriteMisses++;
       return -1;
     }
@@ -491,6 +573,12 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
     if (g->bankSheet[b] == 0xFF) bank = (int8_t)b;
   if (bank < 0)
   {
+#ifdef BM_DEBUG_MISSES
+    printf("miss bank sheet %d (%s) palette %u banks", sheet, bmPackString(g->pPack, s->nameId), palette);
+    for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+      printf(" %d:%s/%u", g->bankSheet[b], g->bankSheet[b] == 0xFF ? "-" : bmPackString(g->pPack, g->sheets[g->bankSheet[b]].nameId), g->bankPalette[b]);
+    printf("\n");
+#endif
     g->spriteMisses++;
     for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
       if (g->bankSheet[b] == (uint8_t)sheet) return (int8_t)b;
@@ -506,11 +594,6 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
 // The built-in sprites' banks.
 static void loadBuiltinPalettes(void)
 {
-  // Bank 13: a struck object's flash, every colour white (hits.h).
-  BmColor flash[16];
-  for (int c = 0; c < 16; c++) flash[c] = bmColorRGB(31, 31, 31);
-  bmPaletteLoadObj(BM_HITS_FLASH_BANK * 16, flash, 16);
-
   // Banks 14 and 15: the built-in figure and the placeholder frame.
   BmColor pal[32];
   memset(pal, 0, sizeof(pal));
@@ -523,6 +606,11 @@ static void loadBuiltinPalettes(void)
   pal[16 + 1] = bmColorRGB(4, 31, 31);
   pal[16 + 2] = bmColorRGB(31, 31, 31);   // a snowflake (story.c)
   bmPaletteLoadObj(14 * 16, pal, 32);
+  // Bank 13: a struck object's flash, every colour white (hits.h). (Last: on the SNES it has
+  // the built-in figure's palette, hal_snes.c.)
+  BmColor flash[16];
+  for (int c = 0; c < 16; c++) flash[c] = bmColorRGB(31, 31, 31);
+  bmPaletteLoadObj(BM_HITS_FLASH_BANK * 16, flash, 16);
 }
 
 // The player's sheets (kept from room to room) and their tiles, first in sprite memory after

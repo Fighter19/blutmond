@@ -41,11 +41,15 @@ void bmHalVideoInit(void)
 }
 
 // Entries 0-255 are the background colours, 256-511 the sprite colours; the SNES has 128 of
-// each. Background banks 8-15 are not there (packs cooked for the SNES use 8); sprite bank n
-// is palette 7 - n modulo 8 (colour maths takes sprites of palettes 4-7 only: the game's
-// first banks get them). The colours go to a copy of the palette memory in RAM, which the
+// each. Background banks 8-15 are not there (packs cooked for the SNES use 8). The sprite
+// palettes of the banks (bm_snes_obj_palette): the game's banks 0-5 (BM_GAME_BANKS) are
+// palettes 7 to 2 (colour maths takes sprites of palettes 4-7 only: the game's first banks
+// get them), the hit flash (13) and the built-in figure (14; only drawn without a player
+// sprite, game.c loads the flash after it) palette 1, bank 15 (the placeholder, snow, the
+// rink) palette 0. The colours go to a copy of the palette memory in RAM, which the
 // vertical blank copies (bm_snes_palette_flush): palette memory cannot be written while the
 // picture is drawn, and the light changes colours every frame.
+const uint8_t bm_snes_obj_palette[16] = { 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0 };
 uint16_t bm_snes_cgram[256];
 uint8_t bm_snes_cgram_first = 255, bm_snes_cgram_last;
 
@@ -58,7 +62,7 @@ static int16_t cgramIndex(uint16_t index)
   if (index < 16) return -1;
   if (index < 128) return (int16_t)index;
   if (index >= BM_HAL_PALETTE_OBJ_OFFSET && index < BM_HAL_PALETTE_OBJ_OFFSET + 256)
-    return (int16_t)(128 + (((7 - ((index - BM_HAL_PALETTE_OBJ_OFFSET) >> 4)) & 7) << 4) + (index & 15));
+    return (int16_t)(128 + (bm_snes_obj_palette[(index - BM_HAL_PALETTE_OBJ_OFFSET) >> 4] << 4) + (index & 15));
   return -1;
 }
 

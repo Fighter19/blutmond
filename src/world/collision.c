@@ -99,15 +99,14 @@ static int32_t floorDiv(int32_t v, int32_t d)
 {
   // The cell sizes there are. A shift rounds down for negative values too, and none of the
   // processors this runs on has a division instruction.
-  if (d == 16) return v >> 4;
-  if (d == 8) return v >> 3;
-  return v >= 0 ? v / d : -((-v + d - 1) / d);
+  // (bmCollisionInit takes no other cell size.)
+  return d == 16 ? v >> 4 : v >> 3;
 }
 
 // Scale a pixel column inside a cell to the 16-column profile.
 static int32_t profileColumn(const BmCollision *pCollision, int32_t x)
 {
-  int32_t lx = x - floorDiv(x, pCollision->cellSize) * pCollision->cellSize;
+  int32_t lx = x & (pCollision->cellSize - 1);   // (a cell size is a power of two)
   return pCollision->cellSize == 16 ? lx : lx * 2;
 }
 
