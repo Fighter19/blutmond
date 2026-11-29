@@ -44,11 +44,13 @@ std::optional<Profile> profileByName(const std::string &name)
   }
   if (name == "snes")
   {
-    // Mode 1: two 16-colour backgrounds (BG1, BG2) with 8 palettes, plus a 4-colour BG3.
+    // Mode 1: two 16-colour backgrounds (BG1, BG2) with 8 palettes, plus a 4-colour BG3 (the
+    // UI), whose palettes are bank 0's colours: the rooms have banks 1-7.
     Profile p;
     p.name = name;
     p.fourcc = BM_FOURCC('S', 'N', 'E', 'S');
-    p.bgPaletteBanks = 8;
+    p.bgPaletteBanks = 7;
+    p.firstBgBank = 1;
     p.maxLayers4bpp = 2;
     p.tileFormat = TileFormat::SnesPlanar4bpp;
     p.mapFormat = MapFormat::Snes;
@@ -829,11 +831,11 @@ Bytes tileChunk(const AreaWork &area, const Profile &profile)
   return b;
 }
 
-Bytes paletteChunk(const AreaWork &area, uint16_t backdrop)
+Bytes paletteChunk(const AreaWork &area, uint16_t backdrop, const Profile &profile)
 {
   Bytes b;
   b.u8(0);  // background palette
-  b.u8(0);  // first bank
+  b.u8(uint32_t(profile.firstBgBank));  // first bank
   b.u8(uint32_t(area.banks.size()));
   b.u8(0);
   for (size_t bank = 0; bank < area.banks.size(); bank++)
@@ -856,7 +858,7 @@ Bytes mapChunk(const GraphicsLayer &gl, const AreaWork &area, const Profile &pro
   b.u16(0);
   for (const TileRef &r : gl.cells)
   {
-    uint32_t bank = uint32_t(area.bankOf[r.unique]);
+    uint32_t bank = uint32_t(area.bankOf[r.unique] + profile.firstBgBank);
     bool h = r.flip & FLIP_H, v = r.flip & FLIP_V;
     if (profile.mapFormat == MapFormat::Gba)
       b.u16(r.unique | (h ? 0x400u : 0) | (v ? 0x800u : 0) | (bank << 12));
@@ -2234,7 +2236,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
     vlay.u16(0xF000);  // screen blocks 28-31 hold the room maps
     vlay.u16(0);
     uint32_t vlayChunk = add(writer, BM_CHUNK_VLAY, BM_CATEGORY_GRAPHICS, areaGroup, vlay);
-    uint32_t paleChunk = add(writer, BM_CHUNK_PALE, BM_CATEGORY_GRAPHICS, areaGroup, paletteChunk(area, backdrop));
+    uint32_t paleChunk = add(writer, BM_CHUNK_PALE, BM_CATEGORY_GRAPHICS, areaGroup, paletteChunk(area, backdrop, profile));
     uint32_t tileChunkIndex = add(writer, BM_CHUNK_TILE, BM_CATEGORY_GRAPHICS, areaGroup, tileChunk(area, profile));
 
     size_t merged = 0;

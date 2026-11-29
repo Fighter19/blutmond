@@ -33,9 +33,10 @@ since pointer arithmetic stays within a bank.
 |---|---|
 | picture of 240x160 | centred on 256x224: window 1 cuts the sides off, an HDMA table on the brightness the top and bottom |
 | background layers | mode 1; the two 16-colour layers, given to the API's layers in the order of their priorities. A third layer is not shown |
-| char blocks 0-1 | video memory 0x0000-0x7FFF (1024 tiles) |
-| screen blocks 24-31 | 0x8000-0xBFFF; 64x32 maps as on the GBA |
-| sprite tiles | 0xC000-0xFFFF (512 tiles); packs and the engine have them in the GBA's format, `bmTilesLoadObj` converts |
+| char blocks 0-1 | words 0x0000-0x3FFF (1024 tiles) |
+| char block 2 (the UI's) | 0x4000-0x47FF, BG3's 256 tiles of 4 colours |
+| screen blocks 25-30 | 0x4800-0x5FFF; 64x32 maps as on the GBA (25 the UI's, 26-29 the room's two layers) |
+| sprite tiles | 0x6000-0x7FFF (512 tiles); packs have them in the SNES's format, the engine's own in the GBA's (`bmTilesLoadObj` converts) |
 | a sprite | 8x8 hardware sprites, one per tile, so that a sprite's tiles are numbered one after the other as with the GBA's 1D mapping |
 | palette banks | 8 for backgrounds, 8 for sprites (sprite bank n is palette 7 - n modulo 8: the game gives out banks 0-4; the hit flash 13 and the built-in 14-15 are banks 5-7, palettes 2-0) |
 | palette writes | into a copy in RAM, which the vertical blank copies by DMA (the light changes colours every frame) |
@@ -47,6 +48,7 @@ since pointer arithmetic stays within a bank.
 | line tables | scroll registers: HDMA channels 4-6, a table built during the frame into the half not shown; WIN0H: window 1's table; BLDY: the brightness table (a darkening of the whole picture) or one grey for all; BLDALPHA: not there |
 | windows | the API's window 0 is window 1 (HDMA channel 3 for its rows); window 1 and the OBJ window are not there. Window 2 cuts the sides off; with a window of the API's on, the sides show the backdrop colour |
 | colour effects | DARKEN of all backgrounds and the backdrop: the brightness, which multiplies as the GBA's does; else colour maths: DARKEN halves and takes a grey away, BRIGHTEN adds a grey, ALPHA adds the sub screen (the second targets), halved where the weights are near even. Sprites take part with palettes 4-7 only: the game's sprite banks 0-4 are palettes 7-3 |
+| the UI (ui.h: BG 3, char block 2, screen block 25, bank 15) | mode 1's BG3, in front of everything: 4 colours a tile, each tile converted as it comes with one of four BG3 palettes made of the UI's colours (text, frames, then as tiles ask); its new glyphs copied in the vertical blank. Rooms start at palette bank 1 (profile snes, 7 banks), so bank 0's entries are BG3's; entry 0 (the backdrop) is the room's first colour. Sprites in front of everything (priority 0: a speaker's portrait, a marker) would be behind the UI: window 1 cuts the UI out around them (when no effect uses it) |
 | affine sprites | drawn as they are, at the same centre (the SNES has no rotated or scaled sprites) |
 
 Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.
@@ -75,7 +77,6 @@ Sprites are lit by the direction they face, as on the GBA.
 - **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - **Save memory**, the live link, the debugger: stubs.
-- **The UI** (the HUD, dialogue boxes, menus) is on a third background, which is not shown.
 - **Puddles** reflect through a background of their own: not shown; the puddle is a dark hole.
 - The third background layer (4 colours on the SNES) and line scroll.
 - More than 5 sprite palettes in a room: the rest are not drawn (the engine no longer reloads

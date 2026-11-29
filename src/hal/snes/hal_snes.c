@@ -49,16 +49,35 @@ void bmHalVideoInit(void)
 uint16_t bm_snes_cgram[256];
 uint8_t bm_snes_cgram_first = 255, bm_snes_cgram_last;
 
+void bm_snes_ui_colour(uint8_t c, uint16_t colour);
+
+// Background: bank 0 is the UI's here (rooms start at bank 1, profile snes; video_snes.c puts
+// the UI's colours, bank 15, there); banks 1-7 are themselves. -1: nowhere.
 static int16_t cgramIndex(uint16_t index)
 {
+  if (index < 16) return -1;
   if (index < 128) return (int16_t)index;
   if (index >= BM_HAL_PALETTE_OBJ_OFFSET && index < BM_HAL_PALETTE_OBJ_OFFSET + 256)
     return (int16_t)(128 + (((7 - ((index - BM_HAL_PALETTE_OBJ_OFFSET) >> 4)) & 7) << 4) + (index & 15));
   return -1;
 }
 
+void bm_snes_cgram_set(uint8_t i, uint16_t bgr555)
+{
+  bm_snes_cgram[i] = bgr555;
+  if (i < bm_snes_cgram_first) bm_snes_cgram_first = i;
+  if (i > bm_snes_cgram_last) bm_snes_cgram_last = i;
+}
+
 void bmHalPaletteWrite(uint16_t index, uint16_t bgr555)
 {
+  if (index >= 240 && index < 256)
+  {
+    bm_snes_ui_colour((uint8_t)(index - 240), bgr555);
+    return;
+  }
+  // The backdrop (entry 0), and the room's first colour, which is the backdrop too.
+  if (index == 0 || index == 16) bm_snes_cgram_set(0, bgr555);
   int16_t i = cgramIndex(index);
   if (i < 0) return;
   bm_snes_cgram[i] = bgr555;
@@ -74,7 +93,11 @@ void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t c
     uint16_t n = (uint16_t)(16 - (index & 15));
     if (n > count) n = count;
     int16_t i = cgramIndex(index);
-    if (i >= 0)
+    if (index < 32 || (index >= 240 && index < 256))
+    {
+      for (uint16_t k = 0; k < n; k++) bmHalPaletteWrite((uint16_t)(index + k), pColours[k]);
+    }
+    else if (i >= 0)
     {
       uint16_t *to = &bm_snes_cgram[i];
       for (uint16_t k = 0; k < n; k++) to[k] = pColours[k];
@@ -89,6 +112,7 @@ void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t c
 
 uint16_t bmHalPaletteRead(uint16_t index)
 {
+  if (index == 0) return bm_snes_cgram[0];
   int16_t i = cgramIndex(index);
   return i < 0 ? 0 : bm_snes_cgram[i];
 }

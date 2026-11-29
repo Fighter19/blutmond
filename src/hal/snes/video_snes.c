@@ -18,10 +18,17 @@
 //     volatile access in that loop would keep the compiler from keeping anything in
 //     registers across it. Tiles are larger and switch the screen off at once.
 //   - The video memory of the GBA as the API sees it (char blocks, screen blocks, sprite
-//     tiles) is laid into the SNES's 64 KB:
-//       char blocks 0-1      0x0000-0x7FFF   1024 tiles
-//       screen blocks 24-31  0x8000-0xBFFF
-//       sprite tiles         0xC000-0xFFFF   512 tiles
+//     tiles) is laid into the SNES's 64 KB (word addresses):
+//       char blocks 0-1      0x0000-0x3FFF   1024 tiles of 16 colours
+//       char block 2         0x4000-0x47FF   the UI's 256 tiles, as BG3's of 4 colours
+//       screen blocks 25-30  0x4800-0x5FFF   (25 the UI's, 26-29 the room's two layers)
+//       sprite tiles         0x6000-0x7FFF   512 tiles
+//   - The UI (ui.h: background 3, char block 2, screen block 25, palette bank 15) is mode 1's
+//     BG3, in front of everything. Its tiles have 4 colours each here: they are converted as
+//     they come, each with the BG3 palette that holds its colours (four palettes, made of the
+//     UI's 15 colours as the tiles ask for them, in palette entries 1-15). Rooms' palettes
+//     start at bank 1 (profile snes), so bank 0 is the UI's; entry 16, the room's first
+//     colour, is the backdrop, entry 0.
 //   - A sprite is put together from 8x8 hardware sprites, which keeps the GBA's way of
 //     numbering a sprite's tiles one after the other. Sprite tiles come in the GBA's format
 //     (the packs have them so) and are converted when they are loaded.
@@ -87,6 +94,14 @@ static uint8_t s_columns;
 // Frames whose vertical blank work ran into the picture, and the latest line it ended on
 // (262 and up: the next frame's lines).
 uint16_t bm_snes_vblank_overruns, bm_snes_vblank_last;
+
+// The box (picture pixels: left, top, right, bottom; left == right: none) around the sprites in
+// front of everything (priority 0: a speaker's portrait, a marker). The UI is in front of all
+// sprites here (BG3's high priority), so it is cut out there with window 1 (buildEffects).
+static uint8_t s_front[4], s_frontShown[4];
+
+// The BG3 palette (0-3) each of the UI's tiles is drawn with (uiTiles).
+static uint8_t s_uiTilePalette[256];
 
 // hal_snes.c: the colours written since the last time, to palette memory.
 void bm_snes_palette_flush(void);
@@ -155,29 +170,34 @@ static void blank(void)
 
 // The word address in the SNES's video memory of a byte offset in the GBA's background
 // memory, or 0xFFFF where there is nothing.
-static uint16_t bgAddress(uint32_t offset)
+
+// The word address of screen block `block` (see the top of the file), 0xFFFF if it has none.
+#define UI_SCREEN_BLOCK 25
+#define UI_CHAR_BLOCK 2
+#define UI_TILES 0x4000u
+static uint16_t mapAddress(uint8_t block)
 {
-  if (offset < 0x8000u) return (uint16_t)(offset >> 1);
-  if (offset >= 0xC000u && offset < 0x10000u) return (uint16_t)((offset - 0x4000u) >> 1);
-  return 0xFFFF;
+  if (block < 25 || block > 30) return 0xFFFF;
+  return (uint16_t)(0x4800u + ((uint16_t)(block - 25) << 10));
 }
 
 void bmVideoInit(void)
 {
   s_blanked = false;
   blank();
-  REG_BGMODE = 0x01;
+  REG_BGMODE = 0x09;      // mode 1, BG3's tiles of high priority in front of everything
+  REG_BG34NBA = (uint8_t)(UI_TILES >> 12);
   REG_OBSEL = 0x03;       // 8x8 and 16x16 sprites, tiles at word 0x6000
   REG_TM = 0;
   // Window 2 is the picture; outside of it nothing is drawn, and (without a window of the
   // API's) the colour window clips the sides to black. The rest: buildEffects.
   REG_WH2 = OFFSET_X;
   REG_WH3 = OFFSET_X + BM_HAL_SCREEN_WIDTH - 1;
-  REG_W34SEL = 0;
+  REG_W34SEL = 0x0C;      // BG3 (the UI): off outside window 2 as well
   REG_WBGLOG = 0;
   REG_WOBJLOG = 0;
-  REG_TMW = 0x13;
-  REG_TSW = 0x13;
+  REG_TMW = 0x17;
+  REG_TSW = 0x17;
   REG_DMAP(7) = 0x00;
   REG_BBAD(7) = 0x00;
   s_winEnable = 0;
@@ -216,6 +236,14 @@ static void assignLayers(void)
     for (uint8_t bg = 0; bg < BM_BG_COUNT; bg++)
     {
       if (!s_configured[bg] || s_priority[bg] != priority) continue;
+      if (s_tileBase[bg] == 0xFF)
+      {
+        // The UI: BG3.
+        s_hw[bg] = 2;
+        REG_BG3SC = s_screen[bg];
+        if (s_layerMask & (1 << bg)) shown |= 0x04;
+        continue;
+      }
       if (next == HW_LAYERS)
       {
         s_hw[bg] = NO_LAYER;
@@ -261,15 +289,16 @@ BmResult bmBgSetup(uint8_t bg, const BmBgInfo *pInfo)
   {
     return BM_ERROR_INVALID_ARGUMENT;
   }
-  uint16_t map = bgAddress(pInfo->screenBlock * 0x800u);
-  if (pInfo->charBlock > 1 || pInfo->colors256 || map == 0xFFFF)
+  uint16_t map = mapAddress(pInfo->screenBlock);
+  bool ui = pInfo->charBlock == UI_CHAR_BLOCK && pInfo->screenBlock == UI_SCREEN_BLOCK;
+  if ((pInfo->charBlock > 1 && !ui) || pInfo->colors256 || map == 0xFFFF)
   {
     return BM_ERROR_INVALID_ARGUMENT;   // not on this hardware
   }
   s_configured[bg] = true;
   s_priority[bg] = pInfo->priority;
   s_screen[bg] = (uint8_t)(((map >> 8) & 0xFC) | (unsigned)pInfo->size);
-  s_tileBase[bg] = (uint8_t)(pInfo->charBlock * 2);   // in units of 0x1000 words
+  s_tileBase[bg] = ui ? 0xFF : (uint8_t)(pInfo->charBlock * 2);   // in units of 0x1000 words; 0xFF: the UI
   assignLayers();
   return BM_SUCCESS;
 }
@@ -306,8 +335,11 @@ void bmPaletteLoadObj(uint16_t first, const BmColor *pColors, uint16_t count)
   bmPaletteWrite((uint16_t)(BM_HAL_PALETTE_OBJ_OFFSET + first), &pColors[0].color, count);
 }
 
+static BmResult uiTiles(uint16_t tileIndex, const uint8_t *pData, uint32_t size);
+
 BmResult bmTilesLoadBg(uint8_t charBlock, uint16_t tileIndex, const void *pData, uint32_t size)
 {
+  if (charBlock == UI_CHAR_BLOCK) return uiTiles(tileIndex, pData, size);
   uint32_t offset = charBlock * 0x4000u + tileIndex * 32u;
   if (charBlock > 1 || pData == NULL || (size & 1) || offset + size > 0x8000u)
   {
@@ -440,6 +472,115 @@ BmResult bmTilesLoadObjNative(uint16_t tileIndex, const void *pData, uint32_t si
   return BM_SUCCESS;
 }
 
+// --- The UI's tiles and colours ---------------------------------------------------------------
+//
+// BG3 has 4 colours a tile, the UI 15. Four BG3 palettes (entries 1-3 of palette entries 0-15)
+// hold UI colours as the tiles need them: text (ink, shadow, a frame's inside) and frames
+// (inside, borders) first; the others when a tile asks for colours no palette has.
+
+static uint16_t s_uiColour[16];
+static uint8_t s_uiSlot[4][3] = { { 1, 2, 3 }, { 3, 4, 5 }, { 0, 0, 0 }, { 0, 0, 0 } };
+
+void bm_snes_cgram_set(uint8_t index, uint16_t colour);
+
+static void uiSlotsWritten(uint8_t p)
+{
+  for (uint8_t k = 0; k < 3; k++) bm_snes_cgram_set((uint8_t)(p * 4 + 1 + k), s_uiColour[s_uiSlot[p][k]]);
+}
+
+// hal_snes.c: colour `c` of the UI's palette bank was written.
+void bm_snes_ui_colour(uint8_t c, uint16_t colour)
+{
+  s_uiColour[c & 15] = colour;
+  for (uint8_t p = 0; p < 4; p++)
+    for (uint8_t k = 0; k < 3; k++)
+      if (s_uiSlot[p][k] == (c & 15) && c != 0) bm_snes_cgram_set((uint8_t)(p * 4 + 1 + k), colour);
+}
+
+// The palette for a tile with the colours `used` (bit c: colour c), made room for if need be.
+static uint8_t uiPalette(uint16_t used)
+{
+  used &= 0xFFFE;
+  uint8_t best = 0, bestHas = 0;
+  for (uint8_t p = 0; p < 4; p++)
+  {
+    uint16_t has = 0;
+    uint8_t free = 0;
+    for (uint8_t k = 0; k < 3; k++)
+    {
+      if (s_uiSlot[p][k] == 0) free++;
+      else has |= (uint16_t)(1u << s_uiSlot[p][k]);
+    }
+    if ((used & ~has) == 0) return p;
+    // Room for the colours it lacks.
+    uint16_t lack = used & ~has;
+    uint8_t lacking = 0;
+    for (uint16_t m = lack; m; m &= (uint16_t)(m - 1)) lacking++;
+    if (lacking <= free)
+    {
+      for (uint8_t c = 1; c < 16; c++)
+        if (lack & (1u << c))
+          for (uint8_t k = 0; k < 3; k++)
+            if (s_uiSlot[p][k] == 0)
+            {
+              s_uiSlot[p][k] = c;
+              break;
+            }
+      uiSlotsWritten(p);
+      return p;
+    }
+    uint8_t n = 0;
+    for (uint16_t m = used & has; m; m &= (uint16_t)(m - 1)) n++;
+    if (n > bestHas) best = p, bestHas = n;
+  }
+  return best;   // (the colours it lacks are drawn with the palette's first)
+}
+
+static BmResult uiTiles(uint16_t tileIndex, const uint8_t *p, uint32_t size)
+{
+  if (p == NULL || (size & 31) || tileIndex + size / 32 > 256) return BM_ERROR_INVALID_ARGUMENT;
+  for (; size != 0; size -= 32, p += 32, tileIndex++)
+  {
+    uint16_t used = 0;
+    for (uint8_t i = 0; i < 32; i++) used |= (uint16_t)(1u << (p[i] & 15) | 1u << (p[i] >> 4));
+    uint8_t pal = uiPalette(used);
+    s_uiTilePalette[tileIndex] = pal;
+    uint8_t look[16];
+    memset(look, 1, sizeof(look));
+    look[0] = 0;
+    for (uint8_t k = 0; k < 3; k++)
+      if (s_uiSlot[pal][k] != 0) look[s_uiSlot[pal][k]] = (uint8_t)(k + 1);
+    uint8_t tile[16];
+    for (uint8_t y = 0; y < 8; y++)
+    {
+      uint8_t p0 = 0, p1 = 0;
+      for (uint8_t b = 0; b < 4; b++)
+      {
+        uint8_t two = p[y * 4 + b];
+        uint8_t l = look[two & 15], r = look[two >> 4];
+        p0 = (uint8_t)(p0 << 2 | (l & 1) << 1 | (r & 1));
+        p1 = (uint8_t)(p1 << 2 | (l >> 1) << 1 | (r >> 1));
+      }
+      tile[y * 2] = p0;
+      tile[y * 2 + 1] = p1;
+    }
+    uint16_t address = (uint16_t)(UI_TILES + tileIndex * 8u);
+    if (objCanWait(16) && 16 <= OBJ_STAGE - s_objStaged)
+    {
+      uint8_t *to = s_objStage + s_objStaged;
+      memcpy(to, tile, 16);
+      objJob(address, (uint32_t)(uintptr_t)to, 16);
+      s_objStaged = (uint16_t)(s_objStaged + 16);
+    }
+    else
+    {
+      blank();
+      snes_vram_write(address, tile, 16);
+    }
+  }
+  return BM_SUCCESS;
+}
+
 // The queued columns as cells at the end of the cell queue, so that cells queued after them
 // are written after them. Returns false if they do not fit.
 static bool queueColumnsAsCells(void)
@@ -469,16 +610,17 @@ BmResult bmMapLoadColumn(uint8_t screenBlock, uint16_t firstEntry, const uint16_
     return BM_ERROR_INVALID_ARGUMENT;
   }
   if (s_columns == COLUMN_JOBS && !queueColumnsAsCells()) blank();   // (writes the columns and cells)
+  if (mapAddress(screenBlock) == 0xFFFF) return BM_SUCCESS;   // (not on this hardware)
   if (s_blanked)
   {
     REG_VMAIN = 0x81;
-    REG_VMADD = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
+    REG_VMADD = (uint16_t)(mapAddress(screenBlock) + firstEntry);
     for (uint8_t i = 0; i < (uint8_t)count; i++) REG_VMDATA = pEntries[i];
     REG_VMAIN = 0x80;
     return BM_SUCCESS;
   }
   uint8_t j = s_columns++;
-  s_columnAddress[j] = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
+  s_columnAddress[j] = (uint16_t)(mapAddress(screenBlock) + firstEntry);
   s_columnCount[j] = (uint8_t)count;
   memcpy(s_columnData[j], pEntries, count * 2u);
   return BM_SUCCESS;
@@ -492,8 +634,22 @@ BmResult bmMapLoad(uint8_t screenBlock, uint16_t firstEntry, const uint16_t *pEn
   {
     return BM_ERROR_INVALID_ARGUMENT;
   }
-  uint16_t address = (uint16_t)(0x4000u + ((uint16_t)(screenBlock - 24) << 10) + firstEntry);
+  if (mapAddress(screenBlock) == 0xFFFF || firstEntry + count > 0x400u * (31u - screenBlock)) return BM_SUCCESS;   // (not on this hardware)
+  uint16_t address = (uint16_t)(mapAddress(screenBlock) + firstEntry);
   uint16_t n = (uint16_t)count;
+  uint16_t uiRow[32];
+  if (screenBlock == UI_SCREEN_BLOCK)
+  {
+    // The UI's cells: the GBA's layout (palette bank 15) to BG3's, with the tile's palette, in
+    // front (the priority bit).
+    if (n > 32) n = 32;
+    for (uint16_t i = 0; i < n; i++)
+    {
+      uint16_t e = pEntries[i], t = e & 0x3FF;
+      uiRow[i] = t == 0 ? 0 : (uint16_t)(t | (uint16_t)s_uiTilePalette[t & 0xFF] << 10 | 0x2000u | (e & 0x400u ? 0x4000u : 0) | (e & 0x800u ? 0x8000u : 0));
+    }
+    pEntries = uiRow;
+  }
   if (s_columns != 0 && !queueColumnsAsCells()) blank();   // (writes the columns and cells)
   uint16_t queued = s_queued;
   // A run of its own, unless it goes on from the last one.
@@ -558,6 +714,7 @@ static void buildOam(void)
 {
   uint8_t used = 0;
   memset(s_oam + OAM_SPRITES * 4, 0, OAM_SPRITES / 4);
+  int16_t fl = 255, ft = 255, fr = 0, fb = 0;
   const BmSprite *s = s_sprites;
   for (uint8_t i = 0; i < s_spriteEnd && used < OAM_SPRITES; i++, s++)
   {
@@ -572,6 +729,14 @@ static void buildOam(void)
       sy = (int16_t)(sy + high * 4);
     }
     if (sx <= -8 * (int16_t)wide || sx >= 256 || sy <= -8 * (int16_t)high || sy >= 224) continue;
+    if (s->priority == 0)
+    {
+      int16_t l = (int16_t)(sx - OFFSET_X), t = (int16_t)(sy - OFFSET_Y), r = (int16_t)(l + wide * 8), b = (int16_t)(t + high * 8);
+      if (l < fl) fl = l;
+      if (t < ft) ft = t;
+      if (r > fr) fr = r;
+      if (b > fb) fb = b;
+    }
     uint16_t attributes = (uint16_t)(((s->vflip ? 0x80 : 0) | (s->hflip ? 0x40 : 0) | ((3 - s->priority) << 4) |
                                       ((7 - (s->paletteBank & 7)) << 1)) << 8);
     int16_t rowStep = s->vflip ? -(int16_t)wide : (int16_t)wide, tileStep = s->hflip ? -1 : 1;
@@ -594,6 +759,12 @@ static void buildOam(void)
       }
     }
   }
+  if (fr <= fl) fl = fr = ft = fb = 0;
+  s_front[0] = (uint8_t)(fl < 0 ? 0 : fl > 240 ? 240 : fl);
+  s_front[1] = (uint8_t)(ft < 0 ? 0 : ft > 160 ? 160 : ft);
+  s_front[2] = (uint8_t)(fr < 0 ? 0 : fr > 240 ? 240 : fr);
+  s_front[3] = (uint8_t)(fb < 0 ? 0 : fb > 160 ? 160 : fb);
+  if (memcmp(s_front, s_frontShown, 4) != 0) s_effectsDirty = true;
   // Hardware sprites of the frame before that are left over go below the picture.
   static uint8_t s_usedBefore = OAM_SPRITES;
   for (uint8_t i = used; i < s_usedBefore; i++)
@@ -641,7 +812,7 @@ static uint8_t s_winLeft[2], s_winTop[2], s_winRight[2], s_winBottom[2];
 static uint8_t s_winInside0 = 0x3F, s_winOutside = 0x3F;
 static uint8_t s_first, s_second, s_eva, s_evb, s_evy;
 // The registers buildEffects worked out, written in the vertical blank.
-static uint8_t s_regW12, s_regWobj, s_regTs, s_regCgwsel, s_regCgadsub, s_regColdata = 0xE0;
+static uint8_t s_regW12, s_regW34 = 0x0C, s_regWobj, s_regTs, s_regCgwsel, s_regCgadsub, s_regColdata = 0xE0;
 
 void bmWindowSet(uint8_t window, uint8_t left, uint8_t top, uint8_t right, uint8_t bottom)
 {
@@ -754,9 +925,15 @@ static void buildEffects(void)
                               ((hwLayerOf(2) != NO_LAYER && ((m) & 4)) ? 1u << hwLayerOf(2) : 0) | \
                               ((hwLayerOf(3) != NO_LAYER && ((m) & 8)) ? 1u << hwLayerOf(3) : 0)))
   bool window = (s_winEnable & 1) != 0;
+  // Without a window of the API's, window 1 cuts the UI out around the sprites in front.
+  memcpy(s_frontShown, s_front, 4);
+  uint8_t uiHw = 0xFF;
+  for (uint8_t bg = 0; bg < BM_BG_COUNT; bg++)
+    if (hwLayerOf(bg) == 2 && (s_layerMask & (1u << bg))) uiHw = 2;
+  bool front = !window && uiHw == 2 && s_front[2] > s_front[0];
 
   // Window 1: rows top to bottom, each line's left and right.
-  if (window)
+  if (window || front)
   {
     uint8_t half = (uint8_t)(s_windowHalf ^ 1);
     uint8_t *t = s_windowTable[half];
@@ -769,8 +946,10 @@ static void buildEffects(void)
       {
         uint8_t y = (uint8_t)(h * 80 + i);
         uint16_t left = s_winLeft[0], right = s_winRight[0];
-        if (s_win0h != NULL) left = s_win0h[y] >> 8, right = s_win0h[y] & 0xFF;
-        if (y < s_winTop[0] || y >= s_winBottom[0] || left >= right) t[at++] = 255, t[at++] = 0;
+        uint8_t top = s_winTop[0], bottom = s_winBottom[0];
+        if (front) left = s_front[0], right = s_front[2], top = s_front[1], bottom = s_front[3];
+        else if (s_win0h != NULL) left = s_win0h[y] >> 8, right = s_win0h[y] & 0xFF;
+        if (y < top || y >= bottom || left >= right) t[at++] = 255, t[at++] = 0;
         else t[at++] = (uint8_t)(left + OFFSET_X), t[at++] = (uint8_t)(right + OFFSET_X - 1);
       }
     }
@@ -791,6 +970,16 @@ static void buildEffects(void)
     else if (window && !in && out) sel[l] |= 0x2;    // window 1 on: off inside it
   }
   s_regW12 = (uint8_t)(sel[0] | sel[1] << 4);
+  // BG3 (the UI): off outside window 2; with the API's window, as asked; around the sprites in
+  // front, off inside window 1.
+  {
+    uint8_t in = HW_MASK(s_winInside0) & 4, out = HW_MASK(s_winOutside) & 4;
+    uint8_t sel3 = 0xC;
+    if (front) sel3 |= 0x2;
+    else if (window && in && !out) sel3 |= 0x3;
+    else if (window && !in && out) sel3 |= 0x2;
+    s_regW34 = sel3;
+  }
   s_regWobj = (uint8_t)(sel[4] | (window ? 0x20 : 0x80));   // colour window: window 1, else 2
 
   // Colour maths. Everywhere, or where window 1 says (the effects bit inside and outside it).
@@ -830,7 +1019,7 @@ static void buildEffects(void)
     s_regColdata = (uint8_t)(0xE0 | (evy > 16 ? 16 : evy) * 31 / 16);
     cgadsub = targets;
   }
-  else if (s_effect == BM_BLEND_ALPHA)
+  else if (s_effect == BM_BLEND_ALPHA && s_eva < 12)
   {
     ts = (uint8_t)(HW_MASK(s_second) & 0x13);
     bool even = s_eva >= 4 && s_eva <= 12 && s_evb >= 4 && s_evb <= 12;
@@ -870,6 +1059,7 @@ static void buildEffects(void)
 static void startHdma(void)
 {
   REG_W12SEL = s_regW12;
+  REG_W34SEL = s_regW34;
   REG_WOBJSEL = s_regWobj;
   REG_TS = s_regTs;
   REG_CGWSEL = s_regCgwsel;
@@ -879,7 +1069,7 @@ static void startHdma(void)
   uint32_t a = (uint32_t)(uintptr_t)s_brightTable[s_brightHalf];
   REG_A1T(7) = (uint16_t)a;
   REG_A1B(7) = (uint8_t)(a >> 16);
-  if (s_winEnable & 1)
+  if ((s_winEnable & 1) || s_frontShown[2] > s_frontShown[0])
   {
     a = (uint32_t)(uintptr_t)s_windowTable[s_windowHalf];
     REG_DMAP(3) = 0x01;   // two registers: WH0, WH1
@@ -926,16 +1116,16 @@ uint32_t bmVideoWaitFrame(void)
     REG_VMAIN = 0x80;
     flushQueue();
   }
+  bool sprites = s_spritesDirty;
+  if (sprites)
+  {
+    buildOam();   // (first: where the sprites in front are, for buildEffects)
+    s_spritesDirty = false;
+  }
   if (s_effectsDirty)
   {
     buildEffects();
     s_effectsDirty = false;
-  }
-  bool sprites = s_spritesDirty;
-  if (sprites)
-  {
-    buildOam();
-    s_spritesDirty = false;
   }
   uint32_t frame = bmHalVideoWaitVBlank();
 
