@@ -1,6 +1,35 @@
 # Plan: attachable scripts
 
-Status: plan, nothing built. Milestone M14 in [../PLAN.md](../PLAN.md).
+Status: steps 1 and 2 built: one bytecode module per class, native images with a module per
+class ([../spec/mondskript.md](../spec/mondskript.md) §10 and §12), the reload mode `module`
+([../spec/runtime-abi.md](../spec/runtime-abi.md) §5). The layout hash of section 4 is
+worked out by the runtime from the class table instead of being stored in the module header;
+an object whose module changed restarts its state's code whether or not that code changed.
+Step 3 built: `Attachment` classes on the player
+([../spec/mondskript.md](../spec/mondskript.md) §11 "Attachments"), the test level has a
+`HighJump` attachment that makes jumps go higher. Where step 3 differs from sections 3 and 9:
+8 slots, all the player's, no attachments on actors yet; the game buttons' mapping is fixed;
+attachments keep no `save` variables; `impulse` (section 7) came early, for the test;
+`jumped()` and `landed()` arrive after the body step. The room as an owner (section 8) is
+built too: the map properties `attach` and `Class.variable`, 4 room slots, `room_attach` and
+`room_detach`, `save` variables per room; instead of an event `entered_room()` they get
+`attached()`, which happens on every entry. Of step 5, hit boxes, health and `hit`/`struck`
+are built ([hitboxes.md](hitboxes.md) step 2): `health` and `team` are variables of every
+object, the player's most health is 30 plus the stat MaxHealth; objects made at run time are
+built (`spawn`, `spawn_with`, `destroy`; at most 8 objects in a room, not 16; gone with the
+room); messages are open. What an attachment adds with `add_stat` is a bonus it takes away in
+`detached()` (not saved; equipping again after loading adds it again), not yet undone by the
+runtime itself. From section 3 `owner_lock`, `owner_play_anim` and `owner_busy` are built
+(for the player), and equipping a record attaches its script with the record (`equip`, for
+first-items.md step 2). Step 4 built ([../spec/runtime-core.md](../spec/runtime-core.md) §5,
+§6, §10): the body step reads the stats AirJumps (jumps in the air) and WallSlide (sliding
+down a wall held against, jumping off it); what an attachment's `add_stat` added is taken away
+by the runtime when it is detached (up to 4 stats a slot); the filters `damage_in` and
+`damage_out` are events with `set_damage(n)` and `damage_is(element)` (events take one
+parameter and return nothing), asked of the player's attachments in slot order; the action
+`owner_velocity(vx, vy)` sets the player's speed. Not yet: speed, jump and gravity factors
+(`modify`), `Swim` and `HighJump` as capabilities (HighJump is an attachment with an impulse).
+Messages and the rest of steps 5 to 8 are open. Milestone M14 in [../PLAN.md](../PLAN.md).
 
 ## Dependencies
 
@@ -344,6 +373,28 @@ today ([../spec/runtime-core.md](../spec/runtime-core.md) §8,
 - **Persistent ids** stay the Tiled object id, for the object and for its attachments
   (their `save` variables are keyed by the object and the attachment's slot).
 
+### The room as an owner
+
+Room-wide scripting without an object to hang it on: the room itself owns attachments.
+
+| In Tiled (map properties) | Effect |
+|---|---|
+| `attach = Wind, Rain` | these `Attachment` classes are attached to the room when it is entered, in this order, in the room's slots (4) |
+| `Wind.Strength = 2` | sets the variable `Strength` of the attachment `Wind`, as for objects |
+
+- They are detached (`detached()`) when the room is left, and attached anew when it is
+  entered again; a room's `save` variables keep what has to last (a lever pulled, a boss
+  beaten), keyed by the room and the slot.
+- They get `tick()` and state code every frame after the player's attachments and before
+  the room's objects (and `attached()` on every entry); game buttons and the player's events
+  (`jumped`, `landed`, ...) are not theirs. Reading `x`, `y` gives the camera's position.
+- What they are for: weather and wind, timed events, a boss arena that locks its doors
+  while the fight lasts, music cues, a puzzle that watches several levers (through
+  messages, section 5).
+- A script can attach to the room as well: `room_attach(slot, Class)`, `room_detach(slot)`.
+- State: a pool of 4 next to the player's 8, in the snapshot; nothing in the save game but
+  the `save` variables.
+
 ## 9. State
 
 A block `attachments`, pool of 24: owner, slot, class (by name hash, so it survives a
@@ -385,7 +436,9 @@ inventory.
    the state instead of constants (same checksums again), reading and writing from scripts,
    modifiers, `knock_back`, `impulse`, `push`, `move_to`.
 8. From the level: `attach` and dotted properties, attachments asked for by a class, the
-   cook-time checks, the Tiled types file.
+   cook-time checks, the Tiled types file; the room as an owner (section 8), with
+   `room_attach`/`room_detach`. Test: a wind attachment on the second room pushes the
+   player there and stops when the room is left.
 
 Done when: with the game running on the GBA, the script named by a weapon record is
 replaced by another one and the next attack behaves differently, while no other script was

@@ -37,6 +37,11 @@ const char *bmHalPlatformName(void)
   return "host";
 }
 
+BmHalScreen bmHalScreen(void)
+{
+  return BM_HAL_SCREEN_PC;
+}
+
 void bmHalGetMemoryRanges(BmHalMemoryRange *pRanges, uint32_t count)
 {
   ensureInit();
@@ -64,6 +69,12 @@ void bmHalPaletteWrite(uint16_t index, uint16_t bgr555)
   {
     s_ppu.palette[index] = bgr555 & 0x7FFF;
   }
+}
+
+void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t count)
+{
+  ensureInit();
+  for (uint16_t i = 0; i < count && index + i < BM_HAL_PALETTE_SIZE; i++) s_ppu.palette[index + i] = pColours[i] & 0x7FFF;
 }
 
 uint16_t bmHalPaletteRead(uint16_t index)
@@ -140,6 +151,11 @@ uint32_t bmHalVideoWaitVBlank(void)
   return ++s_frame;
 }
 
+uint32_t bmHalVideoFrameCount(void)
+{
+  return s_frame;
+}
+
 void bmHalVideoWriteReg(uint16_t offset, uint16_t value)
 {
   ensureInit();
@@ -185,6 +201,14 @@ void bmHalLineTableSet(uint32_t slot, uint16_t reg, const uint16_t *pValues)
   }
   pTable->reg = reg;
   memcpy(pTable->values, pValues, sizeof(pTable->values));
+}
+
+void bmHalPaletteStream(uint16_t first, uint16_t count, const uint16_t *pRows)
+{
+  ensureInit();
+  s_ppu.pStreamRows = count != 0 ? pRows : NULL;
+  s_ppu.streamFirst = first;
+  s_ppu.streamCount = count;
 }
 
 uint32_t bmHalVideoSnapshotPart(uint32_t offset, uint8_t *pOut, uint32_t size)

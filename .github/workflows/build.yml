@@ -1,8 +1,16 @@
 name: build
 
+# On develop (where finished work is merged) and on pull requests; feature branches can be
+# pushed without starting a build.
 on:
   push:
+    branches: [develop]
   pull_request:
+
+# Only the newest commit of a branch matters: a new push cancels the run still going for it.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:

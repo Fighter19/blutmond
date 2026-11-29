@@ -1,6 +1,6 @@
 # Link protocol
 
-Version 0.6, draft. Implemented in `src/link/` (both sides) and `tools/bmlink/`.
+Version 0.7, draft. Implemented in `src/link/` (both sides) and `tools/bmlink/`.
 
 How the editor (or another GBA) talks to a running Blutmond runtime: booting it, sending
 content, reading state and logs, debugging. Requirement: **wherever xcomms can boot a GBA over
@@ -86,9 +86,13 @@ Special single words:
 |---|---|---|
 | `0x424D504C` (`BMPL`) | master | poll: "give me your next word" |
 | `0x424D4944` (`BMID`) | slave | idle: nothing to send; also the first word a runtime arms its port with |
-| `0x4241ss00` (`BA`, seq) | both | ACK: `ss` is the last packet received in order (`0xFF` before the first one) |
-| `0x424Ess00` (`BN`, seq) | both | NAK, `ss` is the sequence number expected next |
-| `0x424Ess01` (`BN`, seq, busy) | both | the receiver could not take packet `ss` yet (no buffer); not an error: the sender waits a little and sends from `ss` again, without counting a failure |
+| `0x4241sscc` (`BA`, seq) | both | ACK: `ss` is the last packet received in order (`0xFF` before the first one) |
+| `0x424Esscc` (`BN`, seq) | both | NAK, `ss` is the sequence number expected next |
+| `0x424Esscc` with bit 0 set (`BN`, seq, busy) | both | the receiver could not take packet `ss` yet (no buffer); not an error: the sender waits a little and sends from `ss` again, without counting a failure |
+
+In these three `cc` bits 1-7 are a check of `ss`: its bits 0-6 inverted, exclusive-or `0x55` if its
+bit 7 is set (protocol version 3). An answer whose check does not fit is noise: one flipped bit
+in a sequence number would otherwise release packets the other side never had.
 | `0xFFFFFFFF` ×4 or more, then `0x53594E43` (`SYNC`) | master | resync, section 4. Recognised anywhere, also in the middle of a packet |
 | `0xFFFFFFFF` ×4, then `0x53455353` (`SESS`) | master | a new master (another program, another GBA): a resync that also starts both sides' sequence numbers at 0 and drops what the slave still had queued. Every master sends it before its first packet |
 
@@ -140,7 +144,7 @@ packets): NAK if a packet was lost or bad since the last answer, else busy if on
 else ACK; the next word of its own packets; idle.
 
 The master's numbers: it waits 400 polls for an answer; a window that made no progress is
-sent again, after 4 such windows in a row it resyncs, after 8 resyncs in one flush (or 4
+sent again, after 4 such windows in a row it resyncs, after 8 resyncs in a row without a packet getting through (or 4
 resync tries without an answer) the link has failed. After a busy answer it polls 16 times
 and sends again from the number named, without counting a failure.
 
@@ -195,27 +199,27 @@ All values little endian.
 
 | Packet | Payload |
 |---|---|
-| `HELLO` M → S | empty |
-| `HELLO` S → M | u16 protocol (1), u16 runtime version (1), u16 ABI major, u16 ABI minor and u32 profile (those of the running pack's header), u32 content buffer size (65,536; 49,152 in a multiboot image), u32 size and u32 CRC of the running pack, u32 chunk count, u32 n, then n × (u32 hash, u32 size) of the running pack's first n chunks, n at most 124 |
+| `HELLO` M → S | empty, or u32 the first chunk to list (runtime version 4 on): the master asks again from where the list stopped until it has all chunks |
+| `HELLO` S → M | u16 protocol (3), u16 runtime version (6; 5 takes packs with left-out chunks, 6 asks for rooms: [runtime-abi.md](runtime-abi.md) §0), u16 ABI major, u16 ABI minor and u32 profile (those of the running pack's header), u32 the largest pack that can arrive while the running one stays, u32 size and u32 CRC of the running pack, u32 chunk count, u32 n, u32 the largest pack at all (it then replaces the running one, [runtime-abi.md](runtime-abi.md) §0), u32 the largest pack that replaces it at its place (0: none), then n × (u32 hash, u32 size, u32 offset) of the running pack's chunks from the first asked for (0 if none), n at most 81, then (runtime version 6) u32 the room the game waits for: the string id of its id + 1 (0: none). Beside the running pack the runtime has every chunk with the same hash and size; over it at its place only those also at the same offset (and only if both chunk tables ascend, as the cooker writes them); over it elsewhere none |
 | `PING` | any bytes; the slave sends them back |
-| `TOC` | u32 transfer ID, u32 pack size, u16 part, u16 parts, then at most 1012 bytes of the stream "pack header (36 bytes) + chunk table". Part 0 must hold the whole pack header; it starts a transfer into the content buffer that the running pack does not use, which is first filled with zeros up to the pack size. The header goes to offset 0 and the table to where the header says. After the last part the runtime copies every chunk the running pack also has (same hash and size) and marks it present. A pack larger than the buffer, more than 512 chunks or a table outside the pack make the transfer fail (reported by `APPLY`) |
+| `TOC` | u32 transfer ID, u32 pack size, u16 part, u16 parts, then at most 1012 bytes of the stream "pack header (36 bytes) + chunk table". Part 0 must hold the whole pack header; it starts a transfer into the content pool beside the running pack, or over it if it does not fit beside it (the game then holds still until a pack is applied); that place is first filled with zeros up to the pack size. The header goes to offset 0 and the table to where the header says. After the last part the runtime marks every left-out chunk (absent, [pack-format.md](pack-format.md) §0) as present, copies every other chunk the running pack also has (same hash and size) and marks it present; over the running pack at its place it marks the chunks that are there already (same offset, size and hash) and zeroes only the gaps between chunks. A pack larger than the pool, more than 512 chunks or a table outside the pack make the transfer fail (reported by `APPLY`) |
 | `CHUNK_BEGIN` | u32 transfer ID, u16 chunk index, u16 0, u32 size, u32 hash |
 | `CHUNK_DATA` | u32 transfer ID, u16 chunk index, u16 0, u32 offset in the chunk, data (at most 1012 bytes), copied to the chunk's place in the new pack. Outside the chunk: the transfer fails |
 | `CHUNK_END` | u32 transfer ID, u16 chunk index: marks the chunk present. The chunk's hash is not checked here; the pack's CRC is, at `APPLY` |
-| `APPLY` | u32 transfer ID, u8 mode (0 restart, 1 hot, 2 hot with migration, 3 module, 4 state; 2 and 3 are answered "not supported"), 3 × u8 0, then optionally the text of a room ID from byte 8 to the end of the payload, at most 63 bytes, no terminator (the room to start in; used by restart). Modes 0 and 1: every chunk must be present and the pack must open with a correct CRC; mode 4 loads the last `STATE_PUT`. Applied at a frame boundary and answered with `STATUS` |
+| `APPLY` | u32 transfer ID, u8 mode (0 restart, 1 hot, 2 hot with migration, 3 module, 4 state; 2 is answered "not supported"), 3 × u8 0, then optionally the text of a room ID from byte 8 to the end of the payload, at most 63 bytes, no terminator (the room to start in; used by restart). Modes 0, 1 and 3: every chunk must be present and the pack must open with a correct CRC; mode 4 loads the last `STATE_PUT`. Applied at a frame boundary and answered with `STATUS` |
 | `STATUS` (24 bytes) | u8 kind (1 answer to `APPLY`; 0 is reserved for reports), u8 result (0 ok, 1 transfer incomplete, 2 CRC mismatch, 3 too large, 4 pack refused, 5 state of another layout, 6 mode not supported), u8 mode, u8 0, u32 transfer ID, u32 game frame, u32 room index, s16 x, s16 y, u32 reloads applied |
 | `STATE_GET` | u8 flag mask ([state.md](state.md)); without it, snapshot |
-| `STATE_DATA`, `STATE_PUT` | the serialised state ([state.md](state.md) §2), at most 1024 bytes, so one packet. `STATE_PUT` only stores it; `APPLY` with mode 4 loads it |
+| `STATE_DATA`, `STATE_PUT` | u32 offset, u32 total size, then a part of the serialised state ([state.md](state.md) §3), at most 1016 bytes per packet, the parts in order from offset 0. The runtime sends the parts of `STATE_DATA` at frame boundaries as its send buffers take them, and answers a state that does not fit its buffer (3328 bytes) with one packet of total size 0. `STATE_PUT` only stores the parts; the state counts as received with the part that reaches the total; `APPLY` with mode 4 loads it |
 | `RESET` | empty. 20 frames later (so the acknowledgement gets out) the device starts over ([gba-backend.md](gba-backend.md) §4) |
 | `INPUT` | section 10 |
 | `LOG` | text, no terminator |
-| `PPU_SNAPSHOT` M → S | u32 offset, u32 length (0: to the end) of the runtime's video state as a PPU snapshot (`BMPS`, [gba-backend.md](gba-backend.md) §6; 100,778 bytes) |
+| `PPU_SNAPSHOT` M → S | u32 offset, u32 length (0: to the end) of the runtime's video state as a PPU snapshot (`BMPS`, [gba-backend.md](gba-backend.md) §6; 101,422 bytes) |
 | `PPU_SNAPSHOT` S → M | u32 offset, u32 total size, then data (at most 1016 bytes). The runtime sends the parts at frame boundaries, as many per frame as its send buffers take; the registers are the values last written (the GBA HAL keeps copies, most video registers are write-only) |
 
 The master does not wait for chunk-level answers: a pack transfer is `HELLO` (to learn which
 chunks are there), `TOC`, then for each chunk the runtime lacks `CHUNK_BEGIN`,
 `CHUNK_DATA`…, `CHUNK_END`, in windows; the only round trip is `APPLY` → `STATUS`. If the
-running pack has more than 124 chunks the master cannot know about the rest and sends them;
+running pack has more than 82 chunks the master cannot know about the rest and sends them;
 that is harmless.
 
 Packets are handled in the order received, once per frame, between two game frames. A packet
@@ -358,7 +362,7 @@ bmlink --xboo /dev/parport0 gdb 2345          (or --mgba game.gba run 60 gdb 234
 arm-none-eabi-gdb game.elf
 (gdb) target remote :2345
 (gdb) add-symbol-file scripts.elf &bm_native_slot
-(gdb) break bat.ms:14
+(gdb) break bat.ms:13
 (gdb) continue
 ```
 
@@ -376,7 +380,7 @@ A game on a cartridge brings the GBA on the other end of a link cable to where i
 | The other GBA | What is sent |
 |---|---|
 | runs the game (cartridge) | the `link` part of the game state (`STATE_PUT`, `APPLY` state) |
-| runs the runtime with other content | the pack first, only the chunks it lacks (sections 3, [streaming.md](streaming.md)), applied as a restart; then the state |
+| runs the runtime with other content | the pack first, only the chunks it lacks (sections 3, [streaming.md](streaming.md)), applied as a restart; then the state. A pack larger than the runtime takes (a multiboot GBA) is fitted around the room the sender is in ([runtime-abi.md](runtime-abi.md) §0) |
 | runs the bootstrap | the runtime as a multiboot image through the bootstrap, then as above |
 | waits in its BIOS (no cartridge) | the bootstrap through the BIOS's multiboot protocol (256 kHz), then as above |
 
@@ -504,4 +508,6 @@ autopilot for 1180 frames into the second room. Both machines must run the same 
 - 0.6: brought in line with the code: the header word, the CRC, the answer to `SYNC` and
   `SESS`, sequence number rules, buffer and retry numbers, which packet types are built,
   `RESET` and `INPUT` in the tables, the multiboot sequence, memory the debugger may touch.
+- 0.7: protocol version 2: `STATE_DATA` and `STATE_PUT` carry the state in parts (offset,
+  total size, data), since a snapshot with the inventory is larger than one packet.
 - 0.4.1: `SESS`. Found on hardware: a second run of `bmlink` counted its packets from 0 while the runtime went on from the first run's numbers, and nothing got through.

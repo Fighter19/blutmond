@@ -25,7 +25,7 @@ struct Profile
 {
   std::string name;
   uint32_t fourcc = 0;
-  int bgPaletteBanks = 16;     // banks of 16 colours for 4 bpp backgrounds
+  int bgPaletteBanks = 15;     // banks of 16 colours for 4 bpp backgrounds (on the GBA the 16th is the UI's)
   int maxTiles = 1024;         // tile numbers a map entry can address
   int maxLayers4bpp = 4;       // backgrounds with 16-colour tiles
   TileFormat tileFormat = TileFormat::GbaLinear4bpp;
@@ -71,14 +71,34 @@ struct CookOptions
   /// Optional 3x3 matrix applied to colours (0..1 RGB) before converting to the profile's
   /// format, e.g. to compensate for the GBA screen. Row major.
   std::optional<std::array<float, 9>> colorMatrix;
+  /// The colour correction baked into the pack (CCOR chunk, pack-format.md): the runtime
+  /// corrects every colour for the screen with it when the player keeps it on (the system
+  /// menu). Agb001: the AGB-001's screen (gba-colors by Pokefan531); None: no chunk. Only for
+  /// the gba and host profiles.
+  enum class ColorCorrection { None, Agb001 };
+  ColorCorrection colorCorrection = ColorCorrection::Agb001;
   /// Filled when given.
   CookInfo *pInfo = nullptr;
   /// Sprite files (.bmsprite, sprite-format.md) to cook into the pack.
   std::vector<std::string> sprites;
+  /// Figures (.bmfigure, figure_asset.h): sprites in layers.
+  std::vector<std::string> figures;
   /// Script files (.ms, mondskript.md), compiled into the pack's bytecode module.
   std::vector<std::string> scripts;
   /// Songs and sound effects (.bmsong, sound-format.md).
   std::vector<std::string> songs;
+  /// Records (.bmdata, data_asset.h) of the structures the scripts declare.
+  std::vector<std::string> data;
+  /// Fonts (.bmfont, font_asset.h).
+  std::vector<std::string> fonts;
+  /// Translations (.bmlang, lang_asset.h), and the main language's code and name.
+  std::vector<std::string> languages;
+  std::string mainLanguage = "en", mainLanguageName = "English";
+  /// The world map (.bmworld, world_asset.h); empty: the pack has none.
+  std::string world;
+  /// The save layouts of earlier versions (.bmschema); empty: none (a save of another layout
+  /// is refused).
+  std::string schemaHistory;
   /// If set: the scripts are also compiled to native code with this GCC for the profile's
   /// machine (mondskript.md §12) and packed as a MODN chunk next to the bytecode.
   std::string nativeCompiler;
@@ -86,9 +106,19 @@ struct CookOptions
   std::string nativeIncludeDir;
   /// If set: the linked native module with debug information is written here (for GDB).
   std::string nativeElf;
+  /// Left out of the pack, their entries kept (flagged absent, pack-format.md §0), so that an
+  /// update brings them later (pack sets): the rooms with these IDs, with every chunk only they
+  /// use, every chunk of these kinds (four-character codes, e.g. "LANG"), and the sprites and
+  /// songs of these names.
+  std::vector<std::string> absentRooms;
+  std::vector<std::string> absentKinds;
+  std::vector<std::string> absentAssets;
   /// If set: the C made from the scripts is written here.
   std::string scriptC;
 };
+
+/// The CCOR chunk's data for a correction (empty for None).
+std::vector<uint8_t> colorCorrectionChunk(CookOptions::ColorCorrection correction);
 
 /// Cooks the given rooms. Rooms with the same `area` property share tiles, palettes and the
 /// VRAM layout (pack-format.md §2). Returns the pack (empty if the report has errors).

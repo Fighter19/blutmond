@@ -7,15 +7,73 @@ Version 0.2, draft.
 Most of this document is the design. Built so far (`src/link/live.h`,
 `apps/game/game_live.c`):
 
-- **Two content buffers.** A pack pushed over the link is put together in the buffer the
-  running pack does not use ([link-protocol.md](link-protocol.md) §3). After a successful
-  `APPLY` that buffer holds the running pack and the other one is free for the next. The
-  first pack is the one built into the image and lies in neither.
-- **The region table** has four entries: the link's own memory (runtime), the two content
-  buffers and the buffer for a pushed state (content). Nothing reads it yet.
+- **One content pool.** Packs pushed over the link are put together in one area, the pool,
+  each at the size it has. On the GBA the pool is what the program leaves of EWRAM
+  ([gba-backend.md](gba-backend.md) §2): about 140 KB in a multiboot image, about 200 KB in a
+  cartridge image. The running pack lies at one end of it (or outside it: a cartridge's
+  embedded pack is in ROM), and an arriving pack goes to the other end, so the free room is
+  always one piece: a pack can arrive beside the running one when both fit together. A
+  multiboot image's embedded pack lies at the pool's start, so its room serves again once
+  another pack arrived.
+- **Over the running pack.** If the arriving pack fits the pool but not beside the running
+  one, the runtime lets go of the running pack at the first packet (`releasePack`) and puts
+  the new one together over it. The game holds still meanwhile (the picture stays, the sound
+  is quiet). Where the new pack fits at the running one's place, it goes there, and every
+  chunk at the same offset with the same size and hash is left where it is and not sent:
+  after a small change (a tile, a line of a script) most chunks keep their offset, those
+  after a chunk that changed size move and are sent. The old chunk table is kept at the
+  pool's end meanwhile (12 bytes a chunk). Otherwise the new pack goes to the pool's start
+  and is sent whole. A transfer that breaks off leaves the game waiting for the next; restart, hot and
+  module work as usual afterwards (the room's ID and what a module reload compares were taken
+  from the old pack beforehand); a pushed state is refused while there is no pack.
+- **A fitted push.** A pack larger than the pool (runtime version 5 on: the HELLO's largest
+  pack at all) is fitted by the master (`bmLiveMasterPushPackFor`): it arrives with the full
+  chunk table, but only some chunks keep their bytes, the others are left out (absent,
+  [pack-format.md](pack-format.md) §0). In this order, while they fit: every chunk no room
+  names but the songs, the languages and the save game's history (`MIGR`, only for loading a
+  save of an earlier version) (if these do not fit, the push fails); the room
+  asked for and what it names (bmlink: the room of `restart:ID`; one GBA sending to another:
+  the room it is in), the rooms the runtime has that a door of it leads from (the one it stands
+  in, going through that door: a room asked for keeps the game in its room until then), room 0, and the rooms a door of either leads to (an object's
+  `target_room`); then the songs (a song left out is silence); then the other rooms nearest
+  through doors first, then those no door leads to, each whole where it fits; then the
+  languages and the save game's history. What a room names: its maps, collision, objects, area and layers, and its light
+  (`LITE`, room-format.md §7), and the script modules (`MODB`, by their first class) of its
+  objects' classes and of its `attach` list, and the sprites named like its objects' classes
+(whatever the case, as the runtime binds them): these come with their room, not before it (a
+  class one room has as an object and a script of another spawns is there only with the
+  first). Left out of every fitted push: the choice of playable character (the figures
+  `player_<name>` and their sprites, the data table `Character`, the screen `CharacterMenu`).
+  The CRC is of the pack as it arrives. The runtime marks the left-out chunks as there. The
+  game does not go to a left-out room; a later push fitted around that room brings it (and
+  leaves out others). On the test level and a pool 12 KB smaller than it, 21 of 142 chunks
+  are left out.
+- **Rooms on demand** (runtime version 6). A door into a room the pack left out (a trimmed
+  pack: a multiboot image's) does not just stay shut: the game holds still (the picture stays,
+  the sound goes on), shows the loading box ("The next room comes over the cable. Waiting for
+  the PC") and tells the room in every `HELLO` answer (the string id of the door's
+  `target_room` + 1; the string table is never left out, so the PC finds the room by that id
+  in its own pack). `bmlink serve <pack>` asks every 100 ms and answers with the pack fitted
+  around that room, pushed hot: the game keeps its state; while the pack arrives over the
+  running one the box shows it coming (gauge, KB, chunks), and then the player goes through
+  the door. After 3 seconds (`BM_GAME_ROOM_WAIT_FRAMES`) without a pack the box offers "Try
+  again" (waits 3 seconds more) and "Cancel" (B as well): the player is put back into the room
+  beside the door (60 frames before the door works again), and the game goes on. The wait is
+  not state. The editor does not answer yet (it uses the cable only while it pushes).
+- **No pack at all.** The runtime image (`game_runtime_mb.gba`) carries no pack: it starts
+  with the pack let go of and waits for the first. A restart or hot push then starts the
+  game.
+- **The loading box.** While there is no pack to run (waiting, or one arriving over the
+  running one) the game draws a box with the engine's own font, which it keeps built in
+  (`apps/game/builtin_font.h`, a pack of just the font), since the pack's font is gone:
+  "Waiting for the PC", or "Receiving the game" with a gauge, the KB there of the pack's
+  size and the chunks there (`bmLiveGetProgress`: chunks received or kept from the running
+  pack, the header and chunk table counting as there).
+- **The region table** has three entries: the link's own memory (runtime), the pool and the
+  buffer for a pushed state (content). Nothing reads it yet.
 - **What the game provides** (`BmLiveHooks`): its state blocks ([state.md](state.md));
-  "use this pack" for the modes restart and hot; "state was loaded, rebuild what is derived";
-  and frame, room and position for `STATUS`.
+  "use this pack" for the modes restart and hot; "let go of the pack"; "state was loaded,
+  rebuild what is derived"; and frame, room and position for `STATUS`.
 - **restart**: the game starts over with the new pack ([runtime-core.md](runtime-core.md) §6,
   "start"), in the room whose ID was given or in room 0. If that fails, the old pack is
   started again and the answer is "pack refused".
@@ -31,7 +89,7 @@ Most of this document is the design. Built so far (`src/link/live.h`,
 Not built: the API table of section 1 (scripts call the runtime by the numbers in
 [runtime-core.md](runtime-core.md) §8; the module's header says how many it knows), handles
 (section 2; objects are referred to by their index in the room), the residency table
-(section 4; a room change loads the whole room anew, palette and tiles included), the watchdog, the modes `hot_migrate` and `module`, and storage back
+(section 4; a room change loads the whole room anew, palette and tiles included), the watchdog, the mode `hot_migrate`, and storage back
 ends (section 7; a pack is always one block of memory).
 
 The runtime is loaded once (multiboot or cartridge). Content (packs, script modules, state)
@@ -98,8 +156,8 @@ Rules:
   the game hangs (memory reads, `WATCHDOG`) needs a second, lower-priority context and is
   future work.
 - Implementation (version 0.2, `src/link/live.h`): the region table lists the link's own
-  memory (runtime) and two content buffers and the state buffer (content). Packs arrive in the
-  buffer the running pack does not use; after a successful `APPLY` the buffers swap roles.
+  memory (runtime), the content pool and the state buffer (content). Packs arrive at the end
+  of the pool the running pack does not take, or over it (§0).
 - A watchdog (timer interrupt checking a frame counter) reports a hang over the link.
 
 ## 4. Room changes and residency
@@ -133,11 +191,12 @@ restart. It is only applied after all data for it has arrived and been checked (
 | `restart` | changed chunks | state arena reset to defaults; start at the given room and `PlayerStart` (or save point) |
 | `hot` | changed chunks; schema hash unchanged | state kept; the current room is reloaded around the player |
 | `hot_migrate` | changed chunks + migration table | state converted with the table (see [state.md](state.md)), then like `hot` |
-| `module` | one script module | module replaced in its slot; entities whose current state code changed restart that state at its beginning |
+| `module` | changed chunks (usually one script module and the strings) | like `hot`, but scripted objects are looked at one by one: an object whose class's module did not change keeps everything; one whose module changed but whose variables are the same (names, types, flags) keeps its variables and starts the code of its state (found by name, else the start state) from the beginning; any other starts anew |
 | `state` | state arena or part of it | the given state is loaded, the room is reloaded |
 
 Version 0.2 implements `restart`, `hot` (the current room is found again by its ID in the new
-pack) and `state`; `hot_migrate` and `module` answer "mode not supported".
+pack; scripted objects start anew if any script changed), `module` and `state`;
+`hot_migrate` answers "mode not supported". The editor pushes with `module`.
 
 ## 6. Native modules
 
@@ -166,6 +225,7 @@ from the live link). A CF/SD back end would read the `sequential` layout
 
 ## History
 
+- 0.3: no pack at all (the runtime image), the loading box and the progress.
 - 0.2: section 0, what is built.
 - 0.1: first draft.
 - 0.1.1: residency table and room changes (§4).

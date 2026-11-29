@@ -2,6 +2,23 @@
 <project version="1" name="Blutmond test level">
  <room path="test_room/room.tmx"/>
  <room path="test_room/room2.tmx"/>
+ <room path="test_room/boss_hall.tmx"/>
+ <room path="test_room/ability_hall.tmx"/>
+ <room path="test_room/guard_room.tmx"/>
+ <room path="test_room/puzzle_room.tmx"/>
+ <room path="test_room/chasm_room.tmx"/>
+ <room path="test_room/debug_lobby.tmx"/>
+ <room path="test_room/debug_wave.tmx"/>
+ <room path="test_room/debug_spotlight.tmx"/>
+ <room path="test_room/debug_pulse.tmx"/>
+ <room path="test_room/debug_gradient.tmx"/>
+ <room path="test_room/torch_hall.tmx"/>
+ <room path="test_room/torch_hall_layer.tmx"/>
+ <room path="test_room/torch_hall_fitted.tmx"/>
+ <room path="test_room/torch_hall_normals.tmx"/>
+ <room path="test_room/torch_hall_stream.tmx"/>
+ <room path="test_room/torch_hall_hybrid.tmx"/>
+ <room path="test_room/rural_street.tmx"/>
  <assets path="test_room"/>
  <assets path="engine"/>
 </project>

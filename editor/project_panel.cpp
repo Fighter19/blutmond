@@ -9,6 +9,7 @@
 #include "dialogs.h"
 #include "ui/context.h"
 #include "ui/lists.h"
+#include "ui/menus.h"
 #include "ui/widgets.h"
 
 namespace fs = std::filesystem;
@@ -29,8 +30,14 @@ const char *kindName(AssetKind k)
   {
   case AssetKind::Room: return "room";
   case AssetKind::Sprite: return "sprite";
+  case AssetKind::Figure: return "figure";
   case AssetKind::Script: return "script";
   case AssetKind::Song: return "song";
+  case AssetKind::Data: return "records";
+  case AssetKind::Font: return "font";
+  case AssetKind::Language: return "translation";
+  case AssetKind::World: return "world map";
+  case AssetKind::Schema: return "save layouts";
   case AssetKind::Tileset: return "tileset";
   case AssetKind::Image: return "image";
   default: return "file";
@@ -56,10 +63,40 @@ void ProjectPanel::bind(Control &root, Context &ui)
   tree_->activated.connect([this](TreeItem *) { openSelected(); });
   tree_->selectionChanged.connect([this] {
     std::string path = selectedPath();
-    if (fs::path(path).extension() == ".bmsprite" && spritePicked) spritePicked(path);
+    if ((fs::path(path).extension() == ".bmsprite" || fs::path(path).extension() == ".bmfigure") && spritePicked) spritePicked(path);
     if (fs::path(path).extension() == ".ms" && scriptPicked) scriptPicked(path);
     if (fs::path(path).extension() == ".bmsong" && songPicked) songPicked(path);
+    if (fs::path(path).extension() == ".bmdata" && dataPicked) dataPicked(path);
   });
+  tree_->contextMenu.connect([this](TreeItem *item, ose::Vec2 at) {
+    if (item == nullptr || !item->data.has_value()) return;
+    tree_->select(item, false, true);
+    contextMenu(std::any_cast<std::string>(item->data), at.x, at.y);
+  });
+}
+
+void ProjectPanel::contextMenu(const std::string &path, float x, float y)
+{
+  std::vector<MenuItem> items;
+  auto item = [](const std::string &label, const std::string &icon, std::function<void()> run) {
+    MenuItem m;
+    m.label = label;
+    m.icon = icon;
+    m.run = std::move(run);
+    return m;
+  };
+  std::string ext = fs::path(path).extension().string();
+  for (size_t i = 0; i < file_.rooms.size(); i++)
+    if (file_.rooms[i] == path && roomShown) items.push_back(item("Show in the Room tab", "map", [this, i] { roomShown(int(i)); }));
+  if (ext == ".bmsprite" && spritePicked) items.push_back(item("Edit in the Animation tab", "film", [this, path] { spritePicked(path); }));
+  if (ext == ".bmfigure" && spritePicked) items.push_back(item("Show in the Animation tab", "film", [this, path] { spritePicked(path); }));
+  if (ext == ".ms" && scriptPicked) items.push_back(item("Edit in the Script tab", "terminal", [this, path] { scriptPicked(path); }));
+  if (ext == ".bmsong" && songPicked) items.push_back(item("Edit in the Sound tab", "music", [this, path] { songPicked(path); }));
+  if (ext == ".bmdata" && dataPicked) items.push_back(item("Edit records in the Data tab", "table", [this, path] { dataPicked(path); }));
+  items.push_back(item(ext == ".tmx" ? "Open in Tiled" : "Open with the system's program", "external-link", [this] { openSelected(); }));
+  items.push_back(MenuItem::sep());
+  items.push_back(item("Delete...", "trash", [this] { deleteSelected(); }));
+  PopupMenu::open(*ui_, items, ose::ui::Rect{x, y, 0, 0}, PopupPlacement::AtPoint);
 }
 
 void ProjectPanel::setProject(ProjectFile file)
@@ -98,8 +135,13 @@ void ProjectPanel::rebuild()
   };
   Group groups[] = {{"Rooms not in the project", "file-o", AssetKind::Room},
                     {"Sprites", "film", AssetKind::Sprite},
+                    {"Figures", "users", AssetKind::Figure},
                     {"Scripts", "terminal", AssetKind::Script},
                     {"Songs and effects", "music", AssetKind::Song},
+                    {"Records", "list", AssetKind::Data},
+                    {"Fonts", "tags", AssetKind::Font},
+                    {"Translations", "globe", AssetKind::Language},
+                    {"World map", "map", AssetKind::World},
                     {"Tilesets", "th", AssetKind::Tileset},
                     {"Images", "image", AssetKind::Image},
                     {"Other files", "file", AssetKind::Other}};

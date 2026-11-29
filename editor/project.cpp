@@ -77,6 +77,23 @@ bool Project::changedOnDisk() const
   return !ec && t != cookedTime_;
 }
 
+bool Project::dataChangedOnDisk()
+{
+  bool changed = false;
+  std::map<std::string, std::filesystem::file_time_type> now;
+  for (const std::string &path : data_)
+  {
+    std::error_code ec;
+    auto t = std::filesystem::last_write_time(path, ec);
+    if (ec) continue;
+    now[path] = t;
+    auto it = dataTimes_.find(path);
+    changed |= it != dataTimes_.end() && it->second != t;
+  }
+  dataTimes_ = std::move(now);
+  return changed;
+}
+
 bool Project::cook()
 {
   error_.clear();
@@ -136,8 +153,14 @@ bool Project::cookLevel(const std::string &path, std::string *pError) const
     CookOptions options;
     options.profile = *profileByName("gba");
     options.sprites = sprites_;
+    options.figures = figures_;
     options.scripts = scripts_;
     options.songs = songs_;
+    options.data = data_;
+    options.fonts = fonts_;
+    options.languages = languages_;
+    options.world = world_;
+    options.schemaHistory = schema_;
     Report report;
     std::vector<uint8_t> pack = bm::cook(maps, options, report);
     for (const auto &e : report.entries)
@@ -161,7 +184,9 @@ void Project::analyse()
   BmPack pack;
   if (bmPackOpen(&pack, pack_.data(), uint32_t(pack_.size()), true) != BM_PACK_OK) return;
   BmRoom room;
-  if (bmRoomOpen(&room, &pack, 0) != BM_SUCCESS) return;
+  // Its own buffer for the unpacked maps: the game the editor runs has the shared one.
+  std::vector<uint32_t> unpacked(BM_PACK_ROOM_UNPACK_BYTES / 4);
+  if (bmRoomOpenWith(&room, &pack, 0, reinterpret_cast<uint8_t *>(unpacked.data()), BM_PACK_ROOM_UNPACK_BYTES) != BM_SUCCESS) return;
 
   // Palette and tiles straight from the chunks.
   uint32_t size = 0;
@@ -185,7 +210,8 @@ void Project::analyse()
   hardware_.mapBytesMax = 6 * 2048;
 
   // Collision and objects.
-  const uint8_t *coll = bmPackChunkData(&pack, room.collisionChunk, &size);
+  const uint8_t *coll = room.pCollision;
+  size = room.collisionSize;
   if (coll && size >= 8)
   {
     collisionW_ = bmRead16(coll);
@@ -212,7 +238,11 @@ void Project::analyse()
       m.w = bmRead16(o + 8);
       m.h = bmRead16(o + 10);
       m.name = stringAt(pack, bmRead16(o + 12));
-      objects_.push_back(m);
+      uint16_t propertyCount = bmRead16(o + 14);
+      uint32_t at = bmRead32(o + 16);
+      for (uint16_t k = 0; k < propertyCount && at + (k + 1u) * 4 <= size; k++)
+        m.properties.push_back({stringAt(pack, bmRead16(objs + at + k * 4)), stringAt(pack, bmRead16(objs + at + k * 4 + 2))});
+      if (m.type != "@room") objects_.push_back(m);   // the room's own scripts: not a marker
     }
   }
 
@@ -266,7 +296,9 @@ Rgba Project::renderScreen(int cameraX, int cameraY, int *pClampedX, int *pClamp
   if (pack_.empty() || roomImage_.width == 0) return out;
   BmPack pack;
   BmRoom room;
-  if (bmPackOpen(&pack, pack_.data(), uint32_t(pack_.size()), false) != BM_PACK_OK || bmRoomOpen(&room, &pack, 0) != BM_SUCCESS)
+  std::vector<uint32_t> unpacked(BM_PACK_ROOM_UNPACK_BYTES / 4);
+  if (bmPackOpen(&pack, pack_.data(), uint32_t(pack_.size()), false) != BM_PACK_OK ||
+      bmRoomOpenWith(&room, &pack, 0, reinterpret_cast<uint8_t *>(unpacked.data()), BM_PACK_ROOM_UNPACK_BYTES) != BM_SUCCESS)
     return out;
   ensureRuntime();
   bmHalHostReset();

@@ -1,0 +1,39 @@
+# The Debug menu's states of Mitsuki's story (structure DebugState, assets/test_room/data/debug.ms),
+# in its order. Each is a fresh game as her with the story flags of that point on.
+table DebugState
+
+# Asleep at home when Hina calls (her prologue, assets/mitsuki/home).
+record DebugMitsukiPrologue {
+  title = "Mitsuki: prologue"
+  order = 2
+  figure = #player_mitsuki
+  room = #mitsuki_home
+}
+
+# The park after the scene on the bench (assets/mitsuki/park, park.ms): the nightmare took Hina;
+# she stands by the bench, the search ahead (west).
+record DebugMitsukiAfterBench {
+  title = "Mitsuki: after the bench"
+  order = 3
+  figure = #player_mitsuki
+  room = #park
+  x = 170
+  y = 128
+  flags[0] = #MitsukiLight
+  flags[1] = #MonsterGone
+  flags[2] = #MitsukiKnight
+  flags[3] = #ParkDone
+  weapon = Katana
+}
+
+# The snowy park: Hina's call came on the shrine path, it snows; the snowman waits (Up in front
+# of him twice starts his fight: assets/mitsuki/snowman).
+record DebugMitsukiSnowman : DebugMitsukiAfterBench {
+  title = "Mitsuki: the snowman"
+  order = 4
+  x = 360
+  flags[4] = #SearchCalled
+  flags[5] = #MitsukiBats
+  flags[6] = #HinaMessage
+  flags[7] = #Snowing
+}

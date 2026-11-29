@@ -14,7 +14,10 @@ content moves into the spec and the plan shrinks to what is still open.
 | [versioning.md](versioning.md) | versions of runtime, content and save games; incremental updates of a game on a flash cartridge |
 | [hitboxes.md](hitboxes.md) | hit, hurt and guard boxes per animation frame, how hits are decided, projectiles, editing and showing boxes in the editor |
 | [layered-sprites.md](layered-sprites.md) | figures made of several sprite layers, attachment points, direction sets for aiming, palette variants, enemy variants as data |
+| [lighting.md](lighting.md) | one light per room: baked into the palettes or a light layer of normal tiles blended over the room (both built, to compare), lit palettes with normals for sprites, figure palettes with a bank per piece (open); the torch halls |
 | [dialogue.md](dialogue.md) | dialogue (text box, speakers, choices, story flags, translation), cutscenes that direct actors and the camera, and their editor views |
+| [3d-sprites.md](3d-sprites.md) | sprites rendered by Blender from a posed 3D model: palette, outline and normal map from the render; Mitsuki, a playable character made that way, chosen in the System menu; rooms rendered the same way: her bedroom and her prologue (built; open: light slots, the editor, fades) |
+| [skating.md](skating.md) | the skating minigame on a frozen pond, isometric: momentum, gates against the clock (built; open: the way there in Mitsuki's story) |
 
 ## How the plans depend on each other
 
@@ -33,6 +36,7 @@ finished before some step of B.
 | versioning | a flash cartridge | structures, dialogue |
 | dialogue | ui, structures, attachable-scripts | |
 | first-items | all but versioning and dialogue | |
+| lighting | (layered-sprites' palette table and figures) | |
 
 Several pairs need each other (structures and attachable-scripts, attachable-scripts and
 hitboxes, hitboxes and layered-sprites). That is no contradiction: in each pair the early

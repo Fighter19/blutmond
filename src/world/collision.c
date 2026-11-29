@@ -40,6 +40,10 @@ bool bmCollisionInit(BmCollision *pCollision, const uint8_t *pChunk, uint32_t si
   pCollision->cellSize = pChunk[4];
   pCollision->edgesSolid = edgesSolid ? 1 : 0;
   pCollision->pCells = pChunk + 8;
+  pCollision->pOverrides = NULL;
+  pCollision->overrideCount = 0;
+  pCollision->pBoxes = NULL;
+  pCollision->boxCount = 0;
   return (pCollision->cellSize == 16 || pCollision->cellSize == 8) &&
          size >= 8u + (uint32_t)pCollision->width * pCollision->height * 2u;
 }
@@ -53,6 +57,16 @@ void bmCollisionCell(const BmCollision *pCollision, int32_t cx, int32_t cy, uint
     *pShape = wall ? (uint8_t)(BM_SHAPE_FULL | BM_CELL_SOLID_TOP | BM_CELL_SOLID_SIDES) : 0;
     *pMaterial = 0;
     return;
+  }
+  for (uint8_t k = 0; k < pCollision->overrideCount; k++)
+  {
+    const BmCellOverride *o = &pCollision->pOverrides[k];
+    if (cx >= o->x0 && cx < o->x1 && cy >= o->y0 && cy < o->y1)
+    {
+      *pShape = o->shape;
+      *pMaterial = o->material;
+      return;
+    }
   }
   const uint8_t *p = pCollision->pCells + ((uint32_t)cy * pCollision->width + (uint32_t)cx) * 2u;
   *pShape = p[0];
@@ -91,7 +105,21 @@ static int32_t scaledHeight(const BmCollision *pCollision, uint8_t b0, int32_t x
   return pCollision->cellSize == 16 ? h : h / 2;
 }
 
+static int32_t cellFloor(const BmCollision *pCollision, int32_t x, int32_t yFrom, int32_t yTo, bool jumpThrough);
+
 int32_t bmCollisionFloor(const BmCollision *pCollision, int32_t x, int32_t yFrom, int32_t yTo, bool jumpThrough)
+{
+  // The cells' floor, or a solid box's top in the column if that is higher.
+  int32_t floor = cellFloor(pCollision, x, yFrom, yTo, jumpThrough);
+  for (uint8_t k = 0; k < pCollision->boxCount; k++)
+  {
+    const BmSolidBox *b = &pCollision->pBoxes[k];
+    if (x >= b->x && x < b->x + b->w && b->y >= yFrom && b->y <= yTo && b->y < floor) floor = b->y;
+  }
+  return floor;
+}
+
+static int32_t cellFloor(const BmCollision *pCollision, int32_t x, int32_t yFrom, int32_t yTo, bool jumpThrough)
 {
   int32_t cs = pCollision->cellSize;
   int32_t cx = floorDiv(x, cs);
@@ -128,8 +156,27 @@ int32_t bmCollisionFloor(const BmCollision *pCollision, int32_t x, int32_t yFrom
   return INT32_MAX;
 }
 
+bool bmCollisionBoxAt(const BmCollision *pCollision, int32_t x, int32_t yTop, int32_t yBottom, BmSolidBox *pBox)
+{
+  for (uint8_t k = 0; k < pCollision->boxCount; k++)
+  {
+    const BmSolidBox *b = &pCollision->pBoxes[k];
+    if (x >= b->x && x < b->x + b->w && yTop < b->y + b->h && yBottom >= b->y)
+    {
+      *pBox = *b;
+      return true;
+    }
+  }
+  return false;
+}
+
 bool bmCollisionSolidSides(const BmCollision *pCollision, int32_t x, int32_t y)
 {
+  for (uint8_t k = 0; k < pCollision->boxCount; k++)
+  {
+    const BmSolidBox *b = &pCollision->pBoxes[k];
+    if (x >= b->x && x < b->x + b->w && y >= b->y && y < b->y + b->h) return true;
+  }
   int32_t cs = pCollision->cellSize;
   int32_t cx = floorDiv(x, cs), cy = floorDiv(y, cs);
   uint8_t b0, material;
@@ -142,6 +189,17 @@ bool bmCollisionSolidSides(const BmCollision *pCollision, int32_t x, int32_t y)
   int32_t ly = y - cy * cs;
   bool fromTop = (b0 & BM_CELL_VFLIP) != 0 || (b0 & 15) == BM_SHAPE_HALF_TOP;
   return fromTop ? ly < h : ly >= cs - h;
+}
+
+bool bmCollisionSolidPlatform(const BmCollision *pCollision, int32_t x, int32_t y)
+{
+  int32_t cs = pCollision->cellSize;
+  int32_t cx = floorDiv(x, cs), cy = floorDiv(y, cs);
+  uint8_t b0, material;
+  bmCollisionCell(pCollision, cx, cy, &b0, &material);
+  if (!(b0 & BM_CELL_SOLID_TOP) || (b0 & BM_CELL_SOLID_SIDES) || (b0 & 15) == BM_SHAPE_EMPTY || (b0 & BM_CELL_VFLIP)) return false;
+  int32_t h = scaledHeight(pCollision, b0, x);
+  return y - cy * cs >= cs - h;
 }
 
 uint8_t bmCollisionMaterial(const BmCollision *pCollision, int32_t x, int32_t y)

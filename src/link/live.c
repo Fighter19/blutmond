@@ -16,21 +16,17 @@ BM_IWRAM_CODE static uint32_t exchange(void *pContext, uint32_t received)
 
 static void debugStopped(void *pContext, BmHalDebugRegs *pRegs, int slot);
 
-void bmLiveInit(BmLive *l, const BmLiveHooks *pHooks, uint8_t *pBuffer0, uint8_t *pBuffer1, uint32_t capacity,
-                const BmPack *pPack)
+void bmLiveInit(BmLive *l, const BmLiveHooks *pHooks, uint8_t *pPool, uint32_t poolSize, const BmPack *pPack)
 {
   memset(l, 0, sizeof(*l));
   bmLinkSlaveInit(&l->slave, bmLiveHandler, l);
   l->hooks = *pHooks;
-  l->pBuffers[0] = pBuffer0;
-  l->pBuffers[1] = pBuffer1;
-  l->capacity = capacity;
+  l->pPool = pPool;
+  l->poolSize = poolSize & ~3u;
   l->active = *pPack;
-  l->activeBuffer = -1;
   l->regions[0] = (BmLiveRegion){ "link", l, (uint32_t)sizeof(*l), BM_REGION_RUNTIME };
-  l->regions[1] = (BmLiveRegion){ "content 0", pBuffer0, capacity, BM_REGION_CONTENT };
-  l->regions[2] = (BmLiveRegion){ "content 1", pBuffer1, capacity, BM_REGION_CONTENT };
-  l->regions[3] = (BmLiveRegion){ "state put", l->statePut, sizeof(l->statePut), BM_REGION_CONTENT };
+  l->regions[1] = (BmLiveRegion){ "content pool", pPool, l->poolSize, BM_REGION_CONTENT };
+  l->regions[2] = (BmLiveRegion){ "state put", l->statePut, sizeof(l->statePut), BM_REGION_CONTENT };
   l->debugSlot = -1;
   l->debugAvailable = bmHalDebugInit(debugStopped, l);
 }
@@ -38,6 +34,67 @@ void bmLiveInit(BmLive *l, const BmLiveHooks *pHooks, uint8_t *pBuffer0, uint8_t
 void bmLiveStart(BmLive *l)
 {
   bmHalLinkStart(exchange, l, BM_LINK_WORD_IDLE);
+}
+
+// --- Content pool --------------------------------------------------------------------------
+
+// Where the running pack lies in the pool: from offset *pFrom to *pTo. False if it is outside
+// (or there is none).
+static bool activeInPool(const BmLive *l, uint32_t *pFrom, uint32_t *pTo)
+{
+  if (l->active.size == 0 || l->active.pData < l->pPool || l->active.pData >= l->pPool + l->poolSize) return false;
+  *pFrom = (uint32_t)(l->active.pData - l->pPool);
+  *pTo = *pFrom + l->active.size;
+  return true;
+}
+
+uint32_t bmLiveRoomBeside(const BmLive *l)
+{
+  uint32_t from, to;
+  if (!activeInPool(l, &from, &to)) return l->poolSize;
+  uint32_t after = to <= l->poolSize ? (l->poolSize - to) & ~3u : 0;
+  return from > after ? from : after;
+}
+
+uint32_t bmLiveRoomInPlace(const BmLive *l)
+{
+  uint32_t from, to;
+  if (l->hooks.releasePack == NULL || !activeInPool(l, &from, &to)) return 0;
+  uint32_t count = bmPackChunkCount(&l->active);
+  if (count > BM_LIVE_MAX_CHUNKS || count * 12u > l->poolSize) return 0;
+  uint32_t end = l->poolSize - count * 12u;   // the old chunk table goes there meanwhile
+  return end > from ? end - from : 0;
+}
+
+// The chunk table of a pack lists the chunks in ascending, non-overlapping order (as the
+// cooker writes it): what keeping chunks in place relies on.
+static bool chunksAscending(const uint8_t *pPack, uint32_t tocOffset, uint32_t count, uint32_t size)
+{
+  uint32_t end = 0;
+  for (uint32_t i = 0; i < count; i++)
+  {
+    const uint8_t *e = pPack + tocOffset + i * BM_PACK_CHUNK_ENTRY_SIZE;
+    uint32_t offset = bmRead32(e + 4), n = bmRead32(e + 8);
+    if (offset < end || offset > size || n > size - offset) return false;
+    end = offset + n;
+  }
+  return true;
+}
+
+// A place for an arriving pack of `size` bytes: before the running one (at the pool's start)
+// or after it (ending at the pool's end), so the next one again finds one piece free. NULL if
+// it only fits over the running one (*pOver set) or not at all.
+static uint8_t *placePack(const BmLive *l, uint32_t size, bool *pOver)
+{
+  uint32_t from, to;
+  *pOver = false;
+  if (size > l->poolSize) return NULL;
+  if (!activeInPool(l, &from, &to)) return l->pPool;
+  if (size <= from) return l->pPool;
+  uint32_t end = (l->poolSize - size) & ~3u;
+  if (end >= to) return l->pPool + end;
+  *pOver = true;
+  return NULL;
 }
 
 // --- Serial interrupt ----------------------------------------------------------------------
@@ -85,17 +142,67 @@ static void copyResidentChunks(BmLive *l)
   {
     const uint8_t *e = l->pStaging + l->tocOffset + i * BM_PACK_CHUNK_ENTRY_SIZE;
     uint32_t offset = bmRead32(e + 4), size = bmRead32(e + 8), hash = bmRead32(e + 20);
-    if (offset > l->totalSize || size > l->totalSize - offset) continue;
+    if ((e[16] & BM_PACK_ENTRY_FLAGS) != 0 || offset > l->totalSize || size > l->totalSize - offset) continue;
     for (uint32_t k = 0; k < activeCount; k++)
     {
       BmChunkEntry a;
-      if (!bmPackGetChunk(&l->active, k, &a) || a.hash != hash || a.size != size) continue;
-      memcpy(l->pStaging + offset, l->active.pData + a.offset, size);
+      const uint8_t *from = bmPackChunkStored(&l->active, k, NULL);
+      if (from == NULL || !bmPackGetChunk(&l->active, k, &a) || a.hash != hash || a.size != size) continue;
+      memcpy(l->pStaging + offset, from, size);
       l->present[i / 8] |= (uint8_t)(1u << (i % 8));
       l->chunksCopied++;
+      l->bytesIn += size;
       break;
     }
   }
+}
+
+// Zeroes [from, to) of the pack being put together, but for its header and chunk table.
+static void zeroBetween(BmLive *l, uint32_t from, uint32_t to)
+{
+  uint32_t tocEnd = l->tocOffset + l->chunkCount * BM_PACK_CHUNK_ENTRY_SIZE;
+  if (from < BM_PACK_HEADER_SIZE) from = BM_PACK_HEADER_SIZE;
+  if (from < to && to > l->tocOffset && from < tocEnd)
+  {
+    // Around the table.
+    if (from < l->tocOffset) memset(l->pStaging + from, 0, l->tocOffset - from);
+    from = tocEnd;
+  }
+  if (from < to) memset(l->pStaging + from, 0, to - from);
+}
+
+// Over the running pack at its place: every chunk at the same offset with the same size and
+// hash is there already. The rest of the pack, but for the chunks to come, is zeroed.
+static void keepInPlace(BmLive *l)
+{
+  bool ascending = chunksAscending(l->pStaging, l->tocOffset, l->chunkCount, l->totalSize);
+  uint32_t at = 0, k = 0;
+  for (uint32_t i = 0; i < l->chunkCount && ascending; i++)
+  {
+    const uint8_t *e = l->pStaging + l->tocOffset + i * BM_PACK_CHUNK_ENTRY_SIZE;
+    uint32_t offset = bmRead32(e + 4), size = bmRead32(e + 8), hash = bmRead32(e + 20);
+    zeroBetween(l, at, offset);
+    at = offset + size;
+    // Both tables ascend: the old entry at this offset, if any, is found walking along.
+    while (k < l->oldChunkCount && l->pOldChunks[3 * k] < offset) k++;
+    if (k < l->oldChunkCount && l->pOldChunks[3 * k] == offset && l->pOldChunks[3 * k + 1] == size &&
+        l->pOldChunks[3 * k + 2] == hash)
+    {
+      l->present[i / 8] |= (uint8_t)(1u << (i % 8));
+      l->chunksCopied++;
+      l->bytesIn += size;
+    }
+  }
+  zeroBetween(l, ascending ? at : 0, l->totalSize);
+  l->inPlace = false;
+}
+
+// Chunks the pack leaves out (a fitted push, live_master.h): nothing comes for them.
+static void markAbsent(BmLive *l)
+{
+  for (uint32_t i = 0; i < l->chunkCount; i++)
+    if (l->pStaging[l->tocOffset + i * BM_PACK_CHUNK_ENTRY_SIZE + 16] & BM_PACK_ENTRY_ABSENT)
+      l->present[i / 8] |= (uint8_t)(1u << (i % 8));
 }
 
 static void receiveToc(BmLive *l, const BmLinkPacket *p)
@@ -112,11 +219,44 @@ static void receiveToc(BmLive *l, const BmLinkPacket *p)
     // A new transfer: into the buffer that does not hold the running pack.
     l->transferId = id;
     l->totalSize = total;
+    l->bytesIn = 0;
     l->tocReceived = 0;
     l->tocComplete = false;
-    l->transferFailed = total > l->capacity || n < BM_PACK_HEADER_SIZE;
-    l->pStaging = l->pBuffers[l->activeBuffer == 0 ? 1 : 0];
     memset(l->present, 0, sizeof(l->present));
+    bool over = false;
+    l->pStaging = n < BM_PACK_HEADER_SIZE ? NULL : placePack(l, total, &over);
+    l->inPlace = false;
+    if (l->pStaging == NULL && n >= BM_PACK_HEADER_SIZE && over && l->hooks.releasePack != NULL)
+    {
+      // Only over the running pack: the game lets go of it and holds still until this one
+      // is applied. Where it fits at the running pack's place, the chunks that stay at the
+      // same offset are kept: the old chunk table is put aside for comparing.
+      if (total <= bmLiveRoomInPlace(l) &&
+          chunksAscending(l->active.pData, l->active.header.tocOffset, bmPackChunkCount(&l->active), l->active.size))
+      {
+        uint32_t count = bmPackChunkCount(&l->active);
+        l->pOldChunks = (uint32_t *)(l->pPool + l->poolSize - count * 12u);
+        l->oldChunkCount = count;
+        for (uint32_t i = 0; i < count; i++)
+        {
+          BmChunkEntry e;
+          bmPackGetChunk(&l->active, i, &e);
+          l->pOldChunks[3 * i] = e.offset;
+          l->pOldChunks[3 * i + 1] = e.size;
+          l->pOldChunks[3 * i + 2] = e.hash;
+        }
+        l->pStaging = (uint8_t *)l->active.pData;
+        l->inPlace = true;
+      }
+      else
+      {
+        l->pStaging = l->pPool;
+      }
+      l->hooks.releasePack(l->hooks.pContext);
+      l->packReleased = true;
+      memset(&l->active, 0, sizeof(l->active));
+    }
+    l->transferFailed = l->pStaging == NULL;
     if (l->transferFailed) return;
     l->tocOffset = bmRead32(bytes + 24);
     l->chunkCount = bmRead32(bytes + 20);
@@ -127,9 +267,10 @@ static void receiveToc(BmLive *l, const BmLinkPacket *p)
       l->transferFailed = true;
       return;
     }
-    // The padding between chunks belongs to the pack's checksum and must be zero; the buffer
-    // may still hold an older pack whose chunks lay elsewhere.
-    memset(l->pStaging, 0, total);
+    // The padding between chunks belongs to the pack's checksum and must be zero; the pool
+    // may still hold an older pack whose chunks lay elsewhere. In place: only the gaps, once
+    // the table is known (keepInPlace).
+    if (!l->inPlace) memset(l->pStaging, 0, total);
   }
   if (id != l->transferId || l->transferFailed) return;
   for (uint32_t i = 0; i < n && l->tocReceived < l->tocStreamSize; i++, l->tocReceived++)
@@ -142,7 +283,11 @@ static void receiveToc(BmLive *l, const BmLinkPacket *p)
   {
     l->tocComplete = l->tocReceived == l->tocStreamSize;
     l->transferFailed = !l->tocComplete;
-    if (l->tocComplete) copyResidentChunks(l);
+    if (l->tocComplete)
+    {
+      markAbsent(l);
+      l->inPlace ? keepInPlace(l) : copyResidentChunks(l);
+    }
   }
 }
 
@@ -159,41 +304,105 @@ static void receiveChunkData(BmLive *l, const BmLinkPacket *p)
     return;
   }
   memcpy(l->pStaging + offset + at, p->payload + BM_LIVE_CHUNK_DATA_HEADER, n);
+  l->bytesIn += n;
 }
 
-static bool sendHello(BmLive *l)
+void bmLiveGetProgress(const BmLive *l, BmLiveProgress *pOut)
+{
+  *pOut = (BmLiveProgress){0};
+  if (l->pStaging == NULL || !l->tocComplete) return;
+  pOut->receiving = true;
+  pOut->chunkCount = l->chunkCount;
+  for (uint32_t i = 0; i < l->chunkCount && i < BM_LIVE_MAX_CHUNKS; i++)
+    if (l->present[i / 8] & (1u << (i % 8))) pOut->chunks++;
+  pOut->totalBytes = l->totalSize;
+  // The header and the chunk table count as there; a part sent twice is not counted twice.
+  uint32_t bytes = l->bytesIn + l->tocOffset + l->chunkCount * BM_PACK_CHUNK_ENTRY_SIZE;
+  pOut->bytes = bytes < l->totalSize ? bytes : l->totalSize;
+}
+
+// HELLO: what runs here, and the running pack's chunks from `first` on (as many as fit; the
+// master asks again from where the list stopped).
+static bool sendHello(BmLive *l, uint32_t first)
 {
   static uint8_t out[BM_LINK_MAX_PAYLOAD] BM_EWRAM_BSS;
   const BmPackHeader *h = &l->active.header;
   uint32_t count = bmPackChunkCount(&l->active);
-  uint32_t hashes = count < BM_LIVE_HELLO_MAX_HASHES ? count : BM_LIVE_HELLO_MAX_HASHES;
+  if (first > count) first = count;
+  uint32_t hashes = count - first < BM_LIVE_HELLO_MAX_HASHES ? count - first : BM_LIVE_HELLO_MAX_HASHES;
   bmLinkPut16(out + 0, BM_LINK_PROTOCOL_VERSION);
   bmLinkPut16(out + 2, BM_LIVE_RUNTIME_VERSION);
   bmLinkPut16(out + 4, h->abiMajor);
   bmLinkPut16(out + 6, h->abiMinor);
   bmLinkPut32(out + 8, h->profile);
-  bmLinkPut32(out + 12, l->capacity);
+  bmLinkPut32(out + 12, bmLiveRoomBeside(l));
   bmLinkPut32(out + 16, l->active.size);
   bmLinkPut32(out + 20, h->crc32);
   bmLinkPut32(out + 24, count);
   bmLinkPut32(out + 28, hashes);
+  bmLinkPut32(out + 32, l->hooks.releasePack != NULL ? l->poolSize : bmLiveRoomBeside(l));
+  bmLinkPut32(out + 36, chunksAscending(l->active.pData, h->tocOffset, count, l->active.size) ? bmLiveRoomInPlace(l) : 0);
   for (uint32_t i = 0; i < hashes; i++)
   {
     BmChunkEntry e;
-    bmPackGetChunk(&l->active, i, &e);
-    bmLinkPut32(out + BM_LIVE_HELLO_SIZE + i * 8, e.hash);
-    bmLinkPut32(out + BM_LIVE_HELLO_SIZE + i * 8 + 4, e.size);
+    bmPackGetChunk(&l->active, first + i, &e);
+    uint8_t *o = out + BM_LIVE_HELLO_SIZE + i * BM_LIVE_HELLO_ENTRY;
+    bmLinkPut32(o, e.hash);
+    bmLinkPut32(o + 4, e.size);
+    bmLinkPut32(o + 8, e.offset);
   }
-  return send(l, BM_LINK_HELLO, out, (uint16_t)(BM_LIVE_HELLO_SIZE + hashes * 8));
+  // After the chunks: the room the game waits for (runtime version 6).
+  uint8_t *tail = out + BM_LIVE_HELLO_SIZE + hashes * BM_LIVE_HELLO_ENTRY;
+  bmLinkPut32(tail, l->hooks.wantedRoom != NULL && !l->packReleased ? l->hooks.wantedRoom(l->hooks.pContext) : 0);
+  return send(l, BM_LINK_HELLO, out, (uint16_t)(BM_LIVE_HELLO_SIZE + hashes * BM_LIVE_HELLO_ENTRY + 4));
 }
+
+// The state as it is now, sent in parts by pumpState (STATE_DATA: offset, total, data). In
+// EWRAM; a program may give its own (a multiboot image keeps it in IWRAM, apps/game/main.c).
+#ifdef BM_PLATFORM_GBA
+// Its own section, so that the linker drops it when the program gives its own.
+__attribute__((weak, section(".sbss.bm_live_state_out"))) uint8_t bm_live_state_out[BM_LIVE_STATE_CAPACITY];
+#else
+__attribute__((weak)) uint8_t bm_live_state_out[BM_LIVE_STATE_CAPACITY];
+#endif
+#define s_stateOut bm_live_state_out
 
 static bool sendState(BmLive *l, uint8_t mask)
 {
-  static uint8_t out[BM_LIVE_STATE_CAPACITY] BM_EWRAM_BSS;
   BmStateBlock blocks[8];
   uint32_t n = l->hooks.stateBlocks(l->hooks.pContext, blocks, 8);
-  uint32_t size = bmStateWrite(blocks, n, mask, out, sizeof(out));
-  return send(l, BM_LINK_STATE_DATA, out, (uint16_t)size);
+  uint32_t size = bmStateWrite(blocks, n, mask, s_stateOut, sizeof(s_stateOut));
+  if (size == 0)
+  {
+    // Does not fit: an empty answer.
+    uint8_t empty[BM_LIVE_STATE_HEADER] = { 0 };
+    return send(l, BM_LINK_STATE_DATA, empty, sizeof(empty));
+  }
+  l->stateOutOffset = 0;
+  l->stateOutEnd = size;
+  return true;
+}
+
+static void pumpState(BmLive *l)
+{
+  while (l->stateOutOffset < l->stateOutEnd)
+  {
+    uint32_t lock = bmHalLinkLock();
+    BmLinkPacket *p = bmLinkSlaveSendBegin(&l->slave);
+    bmHalLinkUnlock(lock);
+    if (p == NULL) return;
+    uint32_t n = l->stateOutEnd - l->stateOutOffset;
+    if (n > BM_LIVE_STATE_DATA_MAX) n = BM_LIVE_STATE_DATA_MAX;
+    p->type = BM_LINK_STATE_DATA;
+    p->length = (uint16_t)(BM_LIVE_STATE_HEADER + n);
+    bmLinkPut32(p->payload, l->stateOutOffset);
+    bmLinkPut32(p->payload + 4, l->stateOutEnd);
+    memcpy(p->payload + BM_LIVE_STATE_HEADER, s_stateOut + l->stateOutOffset, n);
+    l->stateOutOffset += n;
+    lock = bmHalLinkLock();
+    bmLinkSlaveSendCommit(&l->slave);
+    bmHalLinkUnlock(lock);
+  }
 }
 
 static BmLiveResult applyPack(BmLive *l, uint32_t id, BmLiveMode mode, const char *roomId)
@@ -207,7 +416,7 @@ static BmLiveResult applyPack(BmLive *l, uint32_t id, BmLiveMode mode, const cha
   if (e != BM_PACK_OK) return BM_LIVE_ERROR_PACK;
   if (!l->hooks.usePack(l->hooks.pContext, &pack, mode, roomId)) return BM_LIVE_ERROR_PACK;
   l->active = pack;
-  l->activeBuffer = l->pStaging == l->pBuffers[0] ? 0 : 1;
+  l->packReleased = false;
   l->pStaging = NULL;
   l->tocComplete = false;
   return BM_LIVE_OK;
@@ -217,6 +426,7 @@ static BmLiveResult applyState(BmLive *l)
 {
   BmStateBlock blocks[8];
   uint32_t n = l->hooks.stateBlocks(l->hooks.pContext, blocks, 8);
+  if (l->packReleased) return BM_LIVE_ERROR_STATE;   // no pack to rebuild from
   if (l->statePutSize == 0 || bmStateRead(blocks, n, l->statePut, l->statePutSize) != BM_STATE_OK)
     return BM_LIVE_ERROR_STATE;
   l->statePutSize = 0;
@@ -240,6 +450,7 @@ static bool handleApply(BmLive *l, const BmLinkPacket *p)
   {
   case BM_LIVE_RESTART:
   case BM_LIVE_HOT:
+  case BM_LIVE_MODULE:
     st.result = (uint8_t)applyPack(l, st.transferId, (BmLiveMode)st.mode, room[0] ? room : NULL);
     break;
   case BM_LIVE_STATE:
@@ -587,14 +798,20 @@ static bool handle(BmLive *l, const BmLinkPacket *p)
     }
     return true;
   case BM_LINK_STATE_PUT:
-    if (p->length <= sizeof(l->statePut))
+    if (p->length >= BM_LIVE_STATE_HEADER)
     {
-      memcpy(l->statePut, p->payload, p->length);
-      l->statePutSize = p->length;
+      uint32_t offset = bmLinkGet32(p->payload), total = bmLinkGet32(p->payload + 4);
+      uint32_t n = p->length - BM_LIVE_STATE_HEADER;
+      if (offset == 0) l->statePutSize = 0;   // a new state starts
+      if (total <= sizeof(l->statePut) && offset <= total && n <= total - offset)
+      {
+        memcpy(l->statePut + offset, p->payload + BM_LIVE_STATE_HEADER, n);
+        if (offset + n == total) l->statePutSize = total;
+      }
     }
     return true;
   case BM_LINK_HELLO:
-    return sendHello(l);
+    return sendHello(l, p->length >= 4 ? bmLinkGet32(p->payload) : 0);
   case BM_LINK_STATE_GET:
     return sendState(l, p->length >= 1 ? p->payload[0] : BM_STATE_SNAPSHOT);
   case BM_LINK_APPLY:
@@ -666,6 +883,7 @@ void bmLiveFrame(BmLive *l)
   // Following ends when it is told to, or when nothing has come for a long time.
   if (l->following && ++l->followIdle >= FOLLOW_TIMEOUT) l->following = false;
   pumpSnapshot(l);
+  pumpState(l);
 }
 
 bool bmLiveLog(BmLive *l, const char *pText)
@@ -715,4 +933,7 @@ void bmLiveDecodeHello(const uint8_t *i, BmLiveHello *h)
   h->activeCrc = bmLinkGet32(i + 20);
   h->chunkCount = bmLinkGet32(i + 24);
   h->hashCount = bmLinkGet32(i + 28);
+  h->poolCapacity = bmLinkGet32(i + 32);
+  h->inPlaceCapacity = bmLinkGet32(i + 36);
+  h->wantedRoom = 0;
 }

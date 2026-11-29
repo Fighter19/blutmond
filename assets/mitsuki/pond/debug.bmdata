@@ -1,0 +1,11 @@
+# The Debug menu's state of the frozen pond, the skating minigame (structure DebugState,
+# assets/test_room/data/debug.ms): it snows; she stands at the start (A starts a run).
+table DebugState
+
+record DebugMitsukiPond : DebugMitsukiSnowman {
+  title = "Mitsuki: the frozen pond"
+  order = 5
+  room = #frozen_pond
+  x = 0
+  y = 0
+}

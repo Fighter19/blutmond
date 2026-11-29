@@ -23,6 +23,29 @@ static bool usePack(void *pContext, const BmPack *pPack, BmLiveMode mode, const 
 {
   BmGameLive *gl = pContext;
   BmGame *g = gl->pGame;
+  if (gl->released)
+  {
+    // The old pack is gone: nothing to fall back to. On failure the game keeps waiting.
+    // Started without a pack (a runtime image waiting for one): any mode starts the game.
+    bool neverStarted = g->pPack == NULL;
+    *gl->pPack = *pPack;
+    if (mode == BM_LIVE_RESTART || neverStarted)
+    {
+      if (bmGameStart(g, gl->pPack, roomId) != BM_SUCCESS) return false;
+      if (gl->pPilot != NULL) memset(gl->pPilot, 0, sizeof(*gl->pPilot));
+    }
+    else
+    {
+      // What bmActorsPrepareReload kept at the release serves a module reload only.
+      if (mode != BM_LIVE_MODULE) g->actors.keep = false;
+      int32_t index = bmGameFindRoom(pPack, gl->releasedRoom);
+      if (index < 0) return false;
+      g->roomIndex = (uint32_t)index;
+      if (bmGameAfterLoad(g) != BM_SUCCESS) return false;
+    }
+    gl->released = false;
+    return true;
+  }
   if (mode == BM_LIVE_RESTART)
   {
     BmPack old = *gl->pPack;
@@ -37,6 +60,8 @@ static bool usePack(void *pContext, const BmPack *pPack, BmLiveMode mode, const 
     return false;
   }
   // Hot: state kept, the current room (found again by its id) reloaded around the player.
+  // Module: the same, and scripted objects whose class did not change keep running.
+  if (mode == BM_LIVE_MODULE) bmActorsPrepareReload(g);
   char room[64];
   const char *current = bmGameRoomId(g);
   strncpy(room, current != NULL ? current : "", sizeof(room) - 1);
@@ -54,6 +79,17 @@ static bool usePack(void *pContext, const BmPack *pPack, BmLiveMode mode, const 
   return false;
 }
 
+static void releasePack(void *pContext)
+{
+  BmGameLive *gl = pContext;
+  BmGame *g = gl->pGame;
+  const char *current = bmGameRoomId(g);
+  strncpy(gl->releasedRoom, current != NULL ? current : "", sizeof(gl->releasedRoom) - 1);
+  gl->releasedRoom[sizeof(gl->releasedRoom) - 1] = 0;
+  bmActorsPrepareReload(g);   // the objects' classes and layouts, for a module reload
+  gl->released = true;
+}
+
 static bool afterStateLoad(void *pContext)
 {
   BmGameLive *gl = pContext;
@@ -69,7 +105,13 @@ static void status(void *pContext, uint32_t *pFrame, uint32_t *pRoom, int16_t *p
   *pY = (int16_t)BM_FIX_INT(gl->pGame->player.y);
 }
 
+static uint16_t wantedRoom(void *pContext)
+{
+  const BmGameLive *gl = pContext;
+  return gl->pGame->wantRoom;
+}
+
 BmLiveHooks bmGameLiveHooks(BmGameLive *gl)
 {
-  return (BmLiveHooks){ gl, stateBlocks, usePack, afterStateLoad, status };
+  return (BmLiveHooks){ gl, stateBlocks, usePack, releasePack, afterStateLoad, status, wantedRoom };
 }

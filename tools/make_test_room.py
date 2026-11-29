@@ -314,6 +314,7 @@ def write_tmx(path):
         "nextlayerid": "7", "nextobjectid": "1",
     })
     mp = ET.SubElement(m, "properties")
+    prop(mp, "music", "castle")
     prop(mp, "room_id", "test_room")
     prop(mp, "area", "test")
     prop(mp, "gravity", "0.25", "float")
@@ -347,9 +348,11 @@ def write_tmx(path):
         ("PlayerStart", "start", 40, 160, 0, 0, True, [("facing", "right")]),
         ("CameraZone", "room", 0, 0, W * T, H * T, False, []),
         ("KillZone", "pits", 0, H * T, W * T, 16, False, [("respawn", "last_ground")]),
-        ("Door", "exit_east", W * T - 16, 48, 16, 32, False, [("target_room", "test_room_2"), ("target_door", "exit_west"), ("direction", "east")]),
+        ("Door", "exit_east", W * T - 16, 32, 16, 48, False,   # as tall as the panel (scaled down, it loses its outline)
+         [("target_room", "test_room_2"), ("target_door", "exit_west"), ("direction", "east"), ("panel", "door_panel")]),
         ("SavePoint", "save", 400, 160, 0, 0, True, []),
         ("Pickup", "heart", 250, 112, 0, 0, True, [("item", "heart_max_up"), ("persistent", "true")]),
+        ("WeaponStand", "sword", 80, 160, 0, 0, True, []),
     ]
     oid = 1
     for otype, name, x, y, w, h, point, props in objects:
@@ -372,20 +375,9 @@ def write_tmx(path):
     ET.ElementTree(m).write(path, encoding="UTF-8", xml_declaration=True)
 
 
-def write_room2(path):
-    """A small second room behind the door of the first one."""
-    w, h = 32, 12
-    main_layer = [[0] * w for _ in range(h)]
+def write_small_room(path, room_id, area, w, h, main_layer, objects, music="castle", props=()):
+    """A room with a background, a main layer and its collision, and objects."""
     bg = [[gid("sky_top" if y < 4 else ("sky_mid" if y < 8 else "sky_bottom")) for _ in range(w)] for y in range(h)]
-    ground = 10
-    for x in range(w):
-        main_layer[ground][x] = gid("grass" if x % 3 else "grass2")
-        main_layer[ground + 1][x] = gid("dirt" if x % 2 else "dirt2")
-    for x in range(10, 15):
-        main_layer[7][x] = gid("platform")
-    for y in range(5, ground):
-        for x in (28, 29, 30, 31):
-            main_layer[y][x] = gid("stone" if (x + y) % 2 else "stone2")
     first_col = 1 + len(TILES)
     first_mat = first_col + 30
 
@@ -395,8 +387,11 @@ def write_room2(path):
         "nextlayerid": "6", "nextobjectid": "1",
     })
     mp = ET.SubElement(m, "properties")
-    prop(mp, "room_id", "test_room_2")
-    prop(mp, "area", "test")
+    prop(mp, "music", music)
+    prop(mp, "room_id", room_id)
+    prop(mp, "area", area)
+    for k, v in props:
+        prop(mp, k, v)
     ts = ET.SubElement(m, "tileset", {"firstgid": "1", "name": "test_tiles", "tilewidth": str(T),
                                       "tileheight": str(T), "tilecount": str(len(TILES)), "columns": str(COLS)})
     rows = (len(TILES) + COLS - 1) // COLS
@@ -422,11 +417,6 @@ def write_room2(path):
     og = ET.SubElement(m, "objectgroup", {"id": "5", "name": "objects"})
     ogp = ET.SubElement(og, "properties")
     prop(ogp, "role", "objects")
-    objects = [
-        ("Door", "exit_west", 0, 112, 16, 48, False, [("target_room", "test_room"), ("target_door", "exit_east"), ("direction", "west")]),
-        ("CameraZone", "room", 0, 0, w * T, h * T, False, []),
-        ("Bat", "bat", 200, 80, 0, 0, True, []),
-    ]
     oid = 1
     for otype, name, x, y, ow, oh, point, props in objects:
         a = {"id": str(oid), "name": name, "type": otype, "x": str(x), "y": str(y)}
@@ -445,12 +435,125 @@ def write_room2(path):
     ET.ElementTree(m).write(path, encoding="UTF-8", xml_declaration=True)
 
 
+def write_room2(path):
+    """A small second room behind the door of the first one; a step at its east end leads to
+    the door of the boss hall."""
+    w, h = 32, 12
+    main_layer = [[0] * w for _ in range(h)]
+    ground = 10
+    for x in range(w):
+        main_layer[ground][x] = gid("grass" if x % 3 else "grass2")
+        main_layer[ground + 1][x] = gid("dirt" if x % 2 else "dirt2")
+    for x in range(10, 15):
+        main_layer[7][x] = gid("platform")
+    for y in range(8, ground):
+        for x in (28, 29, 30, 31):
+            main_layer[y][x] = gid("stone" if (x + y) % 2 else "stone2")
+    objects = [
+        ("Door", "exit_west", 0, 112, 16, 48, False, [("target_room", "test_room"), ("target_door", "exit_east"), ("direction", "west"), ("panel", "door_panel")]),
+        ("CameraZone", "room", 0, 0, w * T, h * T, False, []),
+        ("Bat", "bat", 200, 104, 0, 0, True, []),
+        ("Dummy", "dummy", 96, 160, 0, 0, True, []),
+        ("WeaponStand", "dagger", 400, 160, 0, 0, True, [("Gives", "Dagger")]),
+        ("Door", "exit_east", w * T - 16, 80, 16, 48, False, [("target_room", "boss_hall"), ("target_door", "exit_west"), ("direction", "east"), ("panel", "door_panel")]),
+    ]
+    write_small_room(path, "test_room_2", "test", w, h, main_layer, objects)
+
+
+def write_boss_hall(path):
+    """The boss hall behind the second room: walls, a ceiling, two platforms, the moon bat. An
+    area of its own, so the first two rooms are cooked the same with and without it."""
+    w, h = 30, 12
+    main_layer = [[0] * w for _ in range(h)]
+    ground = 10
+    for x in range(w):
+        main_layer[0][x] = gid("brick" if x % 2 else "brick2")
+        main_layer[ground][x] = gid("brick" if x % 2 else "brick2")
+        main_layer[ground + 1][x] = gid("dirt" if x % 2 else "dirt2")
+    for y in range(1, ground):
+        for x in (0, w - 1):
+            if x == 0 and y >= 7:
+                continue   # the door
+            main_layer[y][x] = gid("stone" if (x + y) % 2 else "stone2")
+    for x in list(range(6, 10)) + list(range(20, 24)):
+        main_layer[6][x] = gid("platform")
+    objects = [
+        ("Door", "exit_west", 0, 112, 16, 48, False, [("target_room", "test_room_2"), ("target_door", "exit_east"), ("direction", "west"), ("panel", "door_panel")]),
+        ("CameraZone", "room", 0, 0, w * T, h * T, False, []),
+        ("MoonBat", "vesper", 200, 40, 0, 0, True, []),
+    ]
+    # "none": the castle's tune fades away; the moon bat brings its own song.
+    write_small_room(path, "boss_hall", "keep", w, h, main_layer, objects, music="none")
+
+
+def debug_floor(w, h, ground=10):
+    """A plain room's main layer: a floor of bricks, walls at both ends but for door gaps."""
+    main_layer = [[0] * w for _ in range(h)]
+    for x in range(w):
+        main_layer[ground][x] = gid("brick" if x % 2 else "brick2")
+        main_layer[ground + 1][x] = gid("dirt" if x % 2 else "dirt2")
+    return main_layer
+
+
+# The debug lobby's rooms: (room id, title, effect, door's x in the lobby).
+DEBUG_ROOMS = [("debug_wave", "Wave", "wave", 96), ("debug_spotlight", "Spotlight", "spotlight", 208),
+               ("debug_pulse", "Pulse", "pulse", 320), ("debug_gradient", "Dusk", "gradient", 432)]
+
+
+# The door to the torch halls (tools/make_torch_hall.py), right of the teleporter.
+TORCH_DOOR_X = 592
+
+
+def write_debug_lobby(path):
+    """The debug lobby (the Debug Mirror takes the player there): a door into a room per
+    screen effect, each under a stone arch, one into the torch halls, one west out to the rural
+    street, and a teleporter back to the start."""
+    w, h = 40, 12
+    main_layer = debug_floor(w, h)
+    for _, _, _, x in DEBUG_ROOMS + [("torch_hall", "Torch hall", "", TORCH_DOOR_X)]:
+        tx = x // T
+        for y in range(5, 7):
+            main_layer[y][tx - 2] = gid("stone")
+            main_layer[y][tx + 1] = gid("stone2")
+        main_layer[5][tx - 1] = gid("stone2")
+        main_layer[5][tx] = gid("stone")
+    objects = [("CameraZone", "room", 0, 0, w * T, h * T, False, []),
+               ("Teleporter", "home", 520, 160, 0, 0, True, [("Room", "test_room"), ("X", "40"), ("Y", "160")]),
+               # To try the commands (data/commands.bmdata): a dagger and the two charms.
+               ("WeaponStand", "dagger", 152, 160, 0, 0, True, [("Gives", "Dagger")]),
+               ("WeaponStand", "lance", 480, 160, 0, 0, True, [("Gives", "Lance")]),
+               ("Gift", "crimson", 264, 160, 0, 0, True, [("Gives", "CrimsonCharm")]),
+               ("Gift", "moon", 376, 160, 0, 0, True, [("Gives", "MoonCharm")])]
+    for room, _, _, x in DEBUG_ROOMS + [("torch_hall", "Torch hall", "", TORCH_DOOR_X)]:
+        objects.append(("Door", "to_" + room, x - 16, 112, 32, 48, False, [("target_room", room), ("target_door", "exit_west"), ("direction", "north"), ("panel", "door_panel")]))
+    # West, out of the lobby: the rural street (tools/make_street.py).
+    objects.append(("Door", "to_rural_street", 0, 112, 16, 48, False, [("target_room", "rural_street"), ("target_door", "exit_east"), ("direction", "west"), ("panel", "door_panel")]))
+    write_small_room(path, "debug_lobby", "debug", w, h, main_layer, objects, props=[("title", "Debug lobby")])
+
+
+def write_debug_room(path, room, title, effect):
+    """A room showing one screen effect, a door back to the lobby at its west end."""
+    w, h = 30, 12
+    main_layer = debug_floor(w, h)
+    for x in list(range(6, 10)) + list(range(18, 22)):
+        main_layer[6][x] = gid("platform")
+    for y in range(7, 10):
+        main_layer[y][14] = gid("stone" if y % 2 else "stone2")
+    objects = [("CameraZone", "room", 0, 0, w * T, h * T, False, []),
+               ("Door", "exit_west", 0, 112, 16, 48, False, [("target_room", "debug_lobby"), ("target_door", "to_" + room), ("direction", "west"), ("panel", "door_panel")])]
+    write_small_room(path, room, "debug", w, h, main_layer, objects, props=[("title", title), ("effect", effect)])
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "assets", "test_room")
     os.makedirs(out, exist_ok=True)
     draw_tileset().save(os.path.join(out, "tileset.png"))
     write_tmx(os.path.join(out, "room.tmx"))
     write_room2(os.path.join(out, "room2.tmx"))
+    write_boss_hall(os.path.join(out, "boss_hall.tmx"))
+    write_debug_lobby(os.path.join(out, "debug_lobby.tmx"))
+    for room, title, effect, _ in DEBUG_ROOMS:
+        write_debug_room(os.path.join(out, room + ".tmx"), room, title, effect)
 
 
 if __name__ == "__main__":

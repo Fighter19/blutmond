@@ -33,6 +33,18 @@ const char *bmHalPlatformName(void);
 /// platform have size 0.
 void bmHalGetMemoryRanges(BmHalMemoryRange *pRanges, uint32_t count);
 
+/// The screen the game is shown on, as far as it can be told (bmHalScreen).
+typedef enum BmHalScreen {
+  BM_HAL_SCREEN_GBA = 0,        // a GBA's own screen: an AGB-001 or a GBA SP (they cannot be told apart)
+  BM_HAL_SCREEN_DS = 1,         // a Nintendo DS in GBA mode (its BIOS checksum)
+  BM_HAL_SCREEN_EMULATOR = 2,   // an emulator that makes itself known (mGBA, no$gba)
+  BM_HAL_SCREEN_PC = 3,         // the host back end: the PC, the browser, the editor
+} BmHalScreen;
+
+/// Which screen the game runs on; the default of the colour correction follows it (only a
+/// GBA's own screen gets the corrected colours unless the player chooses).
+BmHalScreen bmHalScreen(void);
+
 /// Switches the display on in a known state: mode 0, all layers off, so only the backdrop
 /// colour (BG palette entry 0) is visible.
 void bmHalVideoInit(void);
@@ -40,12 +52,19 @@ void bmHalVideoInit(void);
 /// Writes one palette entry (BGR555).
 void bmHalPaletteWrite(uint16_t index, uint16_t bgr555);
 
+/// Writes `count` palette entries from `index` on (BGR555; entries past the palette are left out).
+void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t count);
+
 /// Reads one palette entry (BGR555).
 uint16_t bmHalPaletteRead(uint16_t index);
 
 /// Waits for the start of the next vertical blank and restarts the line tables for the next
 /// frame. Returns the frame counter after the wait.
 uint32_t bmHalVideoWaitVBlank(void);
+
+/// The frame counter now, without waiting: it has gone past what bmHalVideoWaitVBlank returned
+/// when the frame's time is over (the next vertical blank has begun).
+uint32_t bmHalVideoFrameCount(void);
 
 /// Writes a video register. `offset` is the byte offset in the GBA's I/O layout
 /// (BM_PPU_DISPCNT, BM_PPU_BGCNT(n), ... in ppu.h), the platform-neutral register model.
@@ -83,13 +102,31 @@ uint16_t bmHalInputKeys(void);
 void bmHalSaveRead(uint32_t offset, void *pData, uint32_t size);
 void bmHalSaveWrite(uint32_t offset, const void *pData, uint32_t size);
 
-/// Number of line tables (registers that can take a new value on every line).
-#define BM_HAL_LINE_TABLES 1
+/// Number of line tables (registers that can take a new value on every line). On the GBA
+/// slots 0 and 1 are H-blank DMA (channels 0 and 3) and cost nothing; slot 2 is an H-blank
+/// interrupt: about 160 short interrupts a frame, and a line can keep the previous value when
+/// another interrupt (the link) is being handled at that moment.
+#define BM_HAL_LINE_TABLES 3
 
 /// Gives register `reg` the value `pValues[y]` on line y, from the next frame on.
 /// `pValues` must hold BM_HAL_SCREEN_HEIGHT entries; the HAL keeps its own copy.
 /// `pValues == NULL` switches the line table off.
 void bmHalLineTableSet(uint32_t slot, uint16_t reg, const uint16_t *pValues);
+
+/// The light modes that were tried and are not kept (lighting.md: the light layer of normals,
+/// the streamed and the hybrid one): built only with BM_LIGHT_EXPERIMENTAL=1 (CMake option
+/// BM_LIGHT_EXPERIMENTAL). Without them rooms lit so are not lit, and the GBA has no palette
+/// stream (bmHalPaletteStream does nothing).
+#ifndef BM_LIGHT_EXPERIMENTAL
+#  define BM_LIGHT_EXPERIMENTAL 0
+#endif
+
+/// A palette stream (lighting.md, the streamed light layer): from the next frame on, line y is
+/// drawn with palette entries [first, first + count) taken from `pRows + y * count` (BG
+/// entries 0-255). On the GBA, row 0 is copied in the vertical blank and DMA channel 3 copies
+/// the next row in every H-blank (so it takes line table slot 1's channel while on). The rows
+/// must stay readable while shown, 161 of them. NULL switches it off.
+void bmHalPaletteStream(uint16_t first, uint16_t count, const uint16_t *pRows);
 
 /// The line the display is drawing now (0-227 on the GBA; 160 and up is the vertical blank).
 /// A frame starts at line 160, so this tells how much of a frame's time has been used.

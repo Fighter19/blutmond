@@ -18,7 +18,8 @@ cooked form) is exact. Differences to keep in mind:
 - §4.5 (entity against entity) and §4.6 are not built. §4.1 to §4.4 are the design;
   runtime-core.md §5 has the rules and numbers as built.
 - Engine classes with behaviour: `PlayerStart`, `Door`, `CameraZone`, `KillZone`,
-  `SavePoint`. `Trigger` is recognised and does nothing; the others in §5 do not exist. Any
+  `SavePoint`, and the skating minigame's `SkateRink`, `SkateGate` and `SkateRock` (only in
+  the cartridge game and on the PC). `Trigger` is recognised and does nothing; the others in §5 do not exist. Any
   other class name is a script class ([mondskript.md](mondskript.md)); a name no script
   defines is ignored.
 - Of §6 the cooker reports as errors: diagonal flips, more than one `PlayerStart`, more than
@@ -46,6 +47,114 @@ Map-level custom properties:
 | `collision_cell` | int | 16 | collision cell size in px: 16 or 8 |
 | `music` | string | – | song started on entering the room (unless already playing) |
 | `area` | string | `default` | area the room belongs to; rooms of an area share graphics, palettes and VRAM layout ([pack-format.md](pack-format.md) §2) |
+| `attach` | string | – | the room's own scripts: `Attachment` classes, separated by commas, attached to the room in this order when it is entered and detached when it is left ([mondskript.md](mondskript.md) §11, "Attachments") |
+| `Class.variable` | any | – | for a class named in `attach`: the value of its `var(Category)` variable of that name |
+| `effect` | string | `none` | the screen effect while in the room: `wave`, `spotlight`, `pulse`, `gradient` ([runtime-core.md](runtime-core.md) §12) |
+| `effect_a`, `effect_b` | int | 0 | the effect's two values (0: its default) |
+| `title` | string | – | shown as a notice at the bottom left when the room is entered |
+| `acoustics` | string | – | what the room does to the sound: `dry`, `hall`, `cave`, `water` (below) |
+| `echo` | int | preset's | ms until the echo comes back, at most 225 (0: none) |
+| `echo_feedback` | int | preset's | how loud each repeat comes back: 0-255 (256 would be as loud) |
+| `echo_damping` | int | preset's | how much treble each repeat loses: 0 none - 255 most |
+| `muffle` | int | preset's | a low pass over what the acoustics take: 0 none - 255 most |
+| `echo_music` | bool | false | the acoustics take the music too, in place of its song's echo (else the sound effects only) |
+| `lighting` | string | `palette` | how the room's `Light` object lights its tiles: `palette` (baked into the room's colours) or `layer` (a light layer added over the room) (below) |
+| `ambient` | float | 1.0 | a lit room's darkness: 0 black to 1 as drawn |
+| `light_levels` | int | 8 | with `lighting = palette`: levels of light, 2 to 16 (each lit colour takes a palette entry per level it is used at: more than 9 hardly fit) |
+| `light_curve` | string | `linear` | with `lighting = palette`: the levels' light in even steps (`linear`) or in even steps of how bright a surface looks, the square root of ambient + light (`perceived`): finer in the dark, where a step shows most |
+| `light_dither` | bool | false | with `lighting = palette`: a pixel takes the level below or above its light by an ordered 4x4 dither (of its room position) instead of the nearest, so the steps between levels blend; lit tiles repeat less (the test level's palette hall: 850 tiles instead of 676) |
+| `glow_light` | string | | with `lighting = palette`: colours (`#rrggbb`, as drawn, separated by commas) of pixels that give light (black in the normal map) and follow the light's flicker: as drawn at its brightest, darker as it dims (a lamp's glass). Level `levels + 1` in `LITE` |
+| `glow_switch` | string | | with `lighting = palette`: colours of pixels that give light and are turned up and down by scripts (`set_glow`, runtime-core.md): a window lit from inside. Level `levels + 2` in `LITE`; as drawn when the room is entered |
+| `light_index` | string | `shared` | with `lighting = layer`, what the light layer's values stand for: `shared`, `fitted` (levels of light), `normals` (directions), `stream` (directions, the light streamed line by line) or `hybrid` (as `stream`, only near the lights) (below; the last three are lit only by a runtime built with `BM_LIGHT_EXPERIMENTAL`) |
+| `light_normals` | int | 7 | with `light_index = stream` or `hybrid`: 15, or 3 to 7 directions (flat bands: 15 / normals bands a bank) |
+| `light_bands` | string | `middle` | with `light_index = stream` or `hybrid`: a band's colours are the light at its `middle` column, its `mean` across the band, or a `ramp` across it (one band a bank, samples per normal; needs 3 to 7 normals) |
+| `light_band` | int | 24 | with `light_index = stream` or `hybrid`: the bands' mean width in pixels (widened when the banks would not do) |
+| `light_stream_banks` | int | 2 | with `light_index = hybrid`: how many banks (two bands each) are streamed, around the first light |
+| `light_directions` | int | 8 | with `light_index = shared`: how many light directions its tiles are made for |
+| `light_tolerance` | float | 0.1 | with `light_index = shared`: a cell across which a flat surface's light changes by more than this (of full light) gets a tile of its own (near the light) |
+
+**Acoustics.** While the player is in a room with any of these properties, the sound effects
+(a hit, a splash) are heard in the room's echo (sound-format.md, "A room's acoustics"); the
+music keeps the echo its song brings, unless `echo_music` gives it the room's too. A room
+without them: the effects dry, the music in its song's echo. The presets (echo, feedback,
+damping, muffle): `dry` 0, 0, 0, 0 (no echo at all; with `echo_music` not even the song's); `hall` 120, 150, 60, 0; `cave` 200, 120, 150, 0 (a far, dull echo); `water` 70, 70,
+200, 200 (everything muffled). The numbers change a preset's values or, without `acoustics`,
+make the room's own (the rest 0). On the GBA damping or muffle cost about a twentieth of a
+frame (`echo` alone costs what a song's echo does).
+
+**Light** ([../plans/lighting.md](../plans/lighting.md)). A room with a `Light` object (§5) is
+lit: its tiles, and the sprites in it, are shaded by the direction their surfaces face, from
+normal maps. A tileset gets its normals from its own property `normal`: an image beside it of
+the tileset's size (RGB: x right, y down, z toward the viewer, as usual for normal maps), or
+`auto` (made from the drawing: a bevel at the edges of each tile and its brightness); without
+one its tiles face the viewer. Black in a normal map (0, 0, 0, alpha not 0) marks a pixel that
+gives light itself, a lamp's glass, a lit window, the night sky: in mode `palette` it is drawn as
+it is, not shaded (one level past the last in `LITE`). A lit room is an area of its own (its `area` is not read), and
+only layers without parallax are lit. The two modes:
+
+- `palette`: per pixel the cooker works out how much light reaches it at full intensity
+  (`max(0, N·L) × falloff`, L toward the light raised by its `height`, 0 where a straight line
+  to the light crosses a solid collision cell other than the pixel's own), in 8 levels, and
+  every (colour, level) pair becomes a palette entry; tiles are merged on those pairs. Each
+  frame an entry is `colour × min(1, ambient + intensity × light colour × level / 7)`. A tile
+  with more than 15 pairs gives its rarest ones the nearest level of their colour.
+- `layer`: the room's colours stay as drawn and are darkened to the ambient; a **light
+  layer** (a fourth layer, role 3 in `ROOM`, so the room may have at most 2 graphics layers of
+  its own) is added over the room by alpha blending (EVA 16, EVB 16). Its lit cells use at
+  most 14 palette banks, and a pixel's value (1 to 15, 0 none) one of its bank's colours.
+  What a value stands for (`light_index`):
+  - `shared`: a level of light, made so that tiles repeat. A pixel's light is split into its
+    cell's **strength**, how lit a flat surface is there (`falloff × Lz`), which is the
+    cell's bank (up to 14 strengths, clustered on their square roots), and its **pattern**,
+    how lit it is against a flat surface, `nz + nx tx + ny ty` with t = (Lx, Ly) / Lz, the
+    light's slope. The cells share `light_directions` slopes: clustered from the cells'
+    directions, then refined in a few rounds (each cell takes the slope that gets its pixels'
+    true light nearest; each slope moves to the mean of its cells', weighted by their
+    brightness). The patterns of all lit pixels are fitted to one ladder of 15 steps, the
+    same in every bank; a bank's colours are its strength × the ladder. So the same drawing
+    under the same slope gives the same tile, whatever its strength: a repeated brick is one
+    tile for each slope it is lit from. Cells on a shadow's edge have tiles of their own,
+    and so have the cells near the light, where its strength changes fast across a cell (by
+    more than `light_tolerance` between the corners): there each pixel takes the step of its
+    own light on the same ladder, in the bank that fits the cell best.
+  - `fitted`: a level of light. The cooker works out each pixel's light as for `palette` (its
+    normal, distance and shadow), groups the cells by how lit they are (mean and brightest
+    pixel) into the banks, and fits each bank's 15 levels to its pixels (1D k-means); a pixel
+    takes the nearest level. Each frame a bank's colours are
+    `intensity × gain × light colour × level`. Smooth to the pixel, but most lit cells need a
+    tile of their own.
+  - `stream`: one of 7 (or 15) normals, as `normals`, so a brick is one tile wherever it is;
+    the light is not in the banks but **streamed** into them line by line (H-blank DMA,
+    runtime-core.md §12). The lit columns are cut into bands, narrower near the lights (half
+    by steps of the light's square root along the wall at the lights' height, half evenly), a
+    band per half bank (7 normals) or per bank (15); each 8x8 cell takes its column's band.
+    For every room pixel row and band the cooker writes the band's colours:
+    `light colour × intensity × (1 + flicker) × gain × max(0, N·F)` with F the lights'
+    direction and falloff at the band's middle column on that row. Shadowed pixels are empty.
+  - `hybrid`: as `stream`, but only the `light_stream_banks` banks whose bands are nearest the
+    first light are streamed (32 colours a line instead of 112). The others hold fixed colours
+    for the room's middle row of the light (its height), and the light layer's blend weight is
+    set per line (BLDALPHA from a line table) to how lit the fixed bands are on that row against
+    that middle row, times the flicker. The streamed rows are divided by that weight, so they come
+    out exact. The fixed colours and the weights are fitted together, as the product closest to
+    the light on every row where lit pixels use them (least squares, weighted by those pixels;
+    the most weight is full light).
+  - `light_bands = ramp` (stream and hybrid): one band per bank, and the bank's 15 values are
+    samples of the light across the band per normal, from its left edge to its right. Each
+    normal has its two edges (the same places as the neighbours' edges, so a bank's edge does not
+    show), and the values left go one at a time to the normal whose pixels gain most (by its
+    share of the pixels and its samples' spacing): with 5 normals the flat wall has 7 samples. A
+    pixel takes the sample before or after it by an ordered 4×4 dither of where it is between
+    them (the nearest when its normal has fewer than 4 samples), so the light ramps across the
+    band. Its tiles depend on where in the band a cell is, so there are more of them. Hybrid: a
+    streamed band's edge next to a fixed band has that band's fitted value there.
+  - `normals`: one of 15 normals (the cooker's clusters of the room's normals). The cells
+    inside the light's radius are grouped into regions (by the light's strength there first
+    and its direction second), a region per bank, whose colours are, each frame,
+    `intensity × gain × light colour × max(0, N·F)` with F the region's direction scaled by
+    its falloff. Normal tiles are merged as usual (a repeated brick is one tile), but the
+    light steps from region to region; cells on a shadow's edge have their shadowed pixels
+    empty.
 
 The map's tile size MUST be a multiple of 8. Map width and height MUST be at least one screen
 of the profile (240×160 px on GBA).
@@ -153,8 +262,59 @@ the `SHAP` chunk (§7).
 ### 3.7 Breakable and changing blocks
 
 Breakable, crumbling and switchable blocks are objects (§5), not materials. They change cells
-at run time through `collision.set(cell_x, cell_y, cell)`. The runtime stores such changes per
-persistent ID of the object that made them, so they survive saving.
+at run time; the runtime stores such changes per persistent ID of the object that made them, so
+they survive saving.
+
+Built: the engine class `Breakable` (§5). Its rectangle covers whole collision cells that the
+room's map draws (and makes solid) as usual. A hit of the player's side (the player's, or of
+what they made: a thrown knife) whose rectangle overlaps it breaks it, if `by` allows: `any`
+(the default), `pierce` (only a hit with `#Pierce`), `above` (only a hit whose origin is above
+its top: a downward stab, the ground pound). Broken, from then on (`bmGameBreak`,
+`src/world/game.c`):
+
+- its cells read as `cell`: `empty` (the default), `top` (jump-through) or `full`, with
+  material 0 (collision overrides, `BmCollision`; up to 8 broken ones a room);
+- the main and foreground layers show nothing over its rectangle, to whole 8 pixel cells (holes,
+  `bmRoomAddHole`); the background stays;
+- debris (the sprite `debris`, one per 16 pixel cell, as many as there are effect places), the
+  sound effect `crumble`, and its `drop` (a record name) left behind as an object of class
+  `Drop`;
+- the key room << 24 | persistent ID << 8 | 0xFF is kept with the value 1 among the `save`
+  values (`BmActors` store, shared with scripts' `save` variables, 16 in all): entering the room
+  again, or a save game loaded, breaks it again without debris, sound or drop.
+
+Not yet: `collision.set` from scripts, crumbling and switchable blocks.
+
+### 3.9 Physics puzzles
+
+Built (`src/world/puzzle.c`): push blocks, pressure plates and gates (§5), drawn with the
+sprite `puzzle` (animations `block`, `gate`, `plate`, `plate_down`, frames anchored at their top
+left). Per room up to 4 of each.
+
+- A `PushBlock` is a solid box to the pixel (`BmSolidBox` of the collision grid: solid on top
+  and at its sides; a body stopped by it stops at its edge, not at a cell's). The player on the
+  ground walking into its side, as tall as it there, for `push_frames` frames (6 by default)
+  pushes it that way at 3/4 of a pixel a frame for as long as they keep at it (the player
+  plays the animation `push`); it stops at what is solid at its sides (the map's cells, a
+  broken wall's as it left them, closed gates), another block, the room's edge, the player.
+  With nothing under any part of it (a cell solid on top, another block, the room's bottom) it
+  falls, its speed growing by 1/4 pixel a frame up to 4, a pixel at a time onto what is below.
+  Sounds: the effect `drag` while a block slides (started when it starts to slide, or again if
+  another effect took its place; stopped when it stops, its notes fading with their release:
+  the test level's plays `drag.wav`, a looping sample of dark noise made by
+  `tools/make_drag_sound.py`), `thud` when a falling one lands.
+- A `PressurePlate` is pressed while a push block overlaps it or the player stands on it; it
+  opens the `Gate` its `gate` names.
+- A `Gate` is solid (whole cells) until it is all the way open. Held open by a plate it slides
+  up at 2 pixels a frame; when nothing holds it, it comes down again, unless the player is
+  under it. Drawn behind the main layer, so it goes up into the wall above it.
+- Where the blocks are (to 1/256 of a pixel across), how fast they fall, how far each gate is
+  up and which plates are pressed are state (snapshots). A block at rest away from its place
+  in the room is also kept in the store of kept values (`actors.store`, key `room << 24 |
+  persistent id << 8 | 0xFE`, value `x | y << 16`; in the save game, as broken walls are):
+  entered again, the room has it there, and a gate that a plate under such a block holds open
+  is open from the start. A scripted object whose anchor a block covers when the room is
+  entered starts on the block's top (its `home_y` too).
 
 ### 3.8 Tiled mapping
 
@@ -308,7 +468,7 @@ Objects live in the `objects` layer.
 | Class | Shape | Properties |
 |---|---|---|
 | `PlayerStart` | point | `facing` (`left`, `right`) |
-| `Door` | rectangle | `target_room`, `target_door` (object name in the target room), `direction` (`north`, `south`, `east`, `west`) |
+| `Door` | rectangle | `target_room`, `target_door` (object name in the target room), `direction` (`north`, `south`, `east`, `west`), `panel` (a sprite: the door is drawn as a panel that swings open as the player comes near, [runtime-core.md](runtime-core.md) §12) |
 | `CameraZone` | rectangle | camera bounds while the player is inside; `lock_x`, `lock_y` (bool) |
 | `KillZone` | rectangle | `respawn` (`last_ground`, `checkpoint`) |
 | `Trigger` | rectangle | `event` (`on_enter`, `on_leave`, `on_use`), `call` (script expression), `once` (bool) |
@@ -316,9 +476,28 @@ Objects live in the `objects` layer.
 | `Pickup` | point | `item`, `persistent` (bool) |
 | `MovingPlatform` | rectangle, with a polyline object named by `path` | `path`, `speed`, `wait_frames`, `loop` |
 | `Breakable` | rectangle (whole cells) | `cell` (collision cell after breaking), `by` (attack kinds), `drop` |
-| `PushBlock` | rectangle | solid and pushable body for puzzles: `weight`, `push_start_frames`, `push_max_speed`, `friction` |
+| `PushBlock` | rectangle | solid, pushed by the player as long as they push, falling where nothing holds it (§3.9): `push_frames` |
+| `PressurePlate` | rectangle (on a floor) | pressed by a push block on it or the player standing on it (§3.9): `gate` (the name of the Gate it opens) |
+| `Gate` | rectangle (whole cells) | solid while closed; slides up while a plate holds it open (§3.9) |
+| `Puddle` | rectangle | water that mirrors the room ([runtime-core.md](runtime-core.md) §12, "Puddles"): its top edge is the water line. The room leaves the pixels of the puddle empty in every layer; the mirrored background layer shows there, `squash` rows above the water line per line of the puddle (3), wavering by `ripple` pixels (1), blended over the backdrop (the water's colour) at `strength` sixteenths (10). The player and the actors over it are mirrored too, and walking in it splashes (the sprite and the sound `splash`). Needs a free background: a room of at most two layers, no light layer |
+| `SkateRink` | point | the room is a rink for the skating minigame ([../plans/skating.md](../plans/skating.md), src/world/skate.h; not in the multiboot images): the point is the top corner of a square of floor `size` floor pixels a side (240), shown isometrically (floor (u, v) at room pixel (x + u - v, y + (u + v) / 2)); the player skates on it from the `PlayerStart`. `gold`, `silver` (seconds under which the medal is won), `flag` (a story flag turned on at the end), `exit_room`, `exit_x`, `exit_y` (where B leaves to), `text_gates`, `text_time`, `text_best`, `text_start`, `text_again`, `text_done`, `text_new`, `text_go`, `text_gold`, `text_silver`, `text_bronze` (what it says; English without them) |
+| `SkateGate` | point | a gate of the rink, two flags drawn by the engine: `order` (1 first), `along` (the way the line between the flags runs: `x` across the screen, `y` up it, `u` or `v` along the diamond's sides), `width` (half of it, floor pixels, 20) |
+| `SkateRock` | point | a rock on the rink (drawn by the room) the skater bounces off: `radius` (floor pixels, 8) |
+| `Light` | point | a light of the room (§1, "Light"; up to 4, flickering together: every one after the first takes the first's properties and only its own place): `colour` (`#ffc080`), `radius` (px, 72, at most 255), `height` (px out of the wall toward the viewer, 12), `intensity` (1.0), `flicker` (0 to 1: how far the intensity wavers, 0), `flicker_speed` (frames per step of the flicker, 6), `gain` (the light layer's strength, 0.5), `shadows` (true) |
 
 Game classes (enemies, NPCs, lanterns) are written in Mondskript and used the same way.
+
+**Kinds** ([../plans/layered-sprites.md](../plans/layered-sprites.md) §5): an object without a
+class but with the property `kind` (a record's name, any table) is an object of the class the
+record's first `attach` field names. Its record's fields, by name, say how it looks: `look`
+(sprite; none: the class's), `palette` (name; the object's own property `palette` comes
+first), `extra` (sprite: a layer drawn over it in step, the animation of the same name at the
+same step, in front of it) at `extra_at` (name: a point of its frame; without it, its anchor).
+The class's first `record<S>` variable starts as that record (a property of the variable's
+name still wins). The cooker keeps such an object (one with neither class nor kind is
+dropped with a warning). In a script, `layer_hide(#extra)` and `layer_show(#extra, ...)` hide
+and show its extra layer (snapshot state); the rest of the kind is worked out from the room
+object whenever the room is entered.
 
 ## 6. Validation
 
@@ -348,10 +527,10 @@ little endian; offsets are from the start of the chunk.
           u16 collision_chunk, objects_chunk;
           u16 vram_layout_chunk;           // VLAY of the area
           u16 room_id;                     // string ID
-          u16 reserved;
+          u16 lite_chunk;                  // LITE of the room's light, 0: not lit
         }
         struct BmRoomLayer {               // 12 bytes, layer_count times
-          u8  role;                        // 0 background, 1 main, 2 foreground
+          u8  role;                        // 0 background, 1 main, 2 foreground, 3 light layer
           u8  priority;                    // 0 front .. 3 back: background 2, main 1, foreground 0
           u16 map_chunk;                   // TMAP
           fix parallax_x, parallax_y;
@@ -363,6 +542,31 @@ little endian; offsets are from the start of the chunk.
         u8  reserved; u16 reserved;
         u16 entries[width * height];       // row major. GBA: tile number in bits 0-9, 0x400 mirrored
                                            // left-right, 0x800 mirrored top-bottom, palette bank << 12
+'LITE'  u8  mode;                         // 1 palette, 2 layer
+        u8  count;                        // palette: levels (8); layer: normals (15), bit 7 fitted
+        u8  first_bank, bank_count;       // palette: 0 and the area's banks; layer: the regions' banks
+        s16 x, y;                         // the light, room pixels
+        u8  radius, height;               // px
+        u16 colour;                       // BGR555
+        u8  ambient, flicker;             // 0..255 = 0..1
+        u8  flicker_speed;                // frames per step
+        u8  intensity, gain;              // 64 = 1.0
+        u8  shadows;
+        u8  more;                         // lights after the first: their s16 x, y at the chunk's end
+        u8  0;                            // 20 bytes
+        palette: u8 level[bank_count * 16]           // per palette entry, 0 = ambient only
+                 u8 light[levels], padded to 2        // count bit 7: each level's light (255 = 1.0),
+                                                      // else level / (levels - 1)
+        layer:   { s8 x, y, z; u8 0; } normal[15]    // 127 = 1.0
+                 { s16 x, y, z; u16 0; } region[bank_count]   // falloff × direction, 4096 = 1.0
+        fitted:  u16 level[bank_count][15]           // 4096 = 1.0
+        stream (count bit 6): u16 rows, u16 stride (bank_count × 16), u16 band width, u16 0,
+                 u16 colour[rows][stride]            // BGR555, a row per room pixel row and one more
+        hybrid (count bit 5): u16 rows, u16 stride (streamed banks × 16), u16 band width,
+                 u16 fixed_banks,
+                 u16 colour[rows][stride]            // the streamed banks, divided by the weight
+                 u16 fixed[fixed_banks × 16]         // BGR555, the other banks' colours
+                 u8  weight[rows], padded to 4       // 255 = full light (the light's own row)
 'COLL'  u16 width, height;                 // in cells
         u8  cell_size; u8 pad[3];
         u8  cells[width * height][2];      // row major, §3.2
@@ -378,7 +582,10 @@ little endian; offsets are from the start of the chunk.
 ```
 
 Objects are in the order of the Tiled file. An object without class or name has the id of the
-empty string there. Coordinates are Tiled's, rounded to whole pixels; `w` and `h` are 0 for a
+empty string there. A room with any of the properties `attach`, `effect`, `effect_a`, `effect_b`, `title`,
+`acoustics`, `echo`, `echo_feedback`, `echo_damping`, `muffle` has one
+more object at the end, of the class `@room`, persistent id 0, position and size 0, whose
+properties are those and the map's `Class.variable` properties: that is how the runtime finds the room's own scripts. Coordinates are Tiled's, rounded to whole pixels; `w` and `h` are 0 for a
 point. Property values are stored as their text (`true`, `12`, `1.5`, a name), pairs sorted
 by key; the runtime converts them when it creates the object
 ([runtime-core.md](runtime-core.md) §8). The layers of a room are stored in the order of the
@@ -405,3 +612,13 @@ room IDs and song names.
 - 0.1.1: solid bodies, pushing with weight-based resistance, chains and loads (§4.5).
 - 0.1.2: room property `area`; dependency list in `ROOM`.
 - 0.1.3: exact layouts of `ROOM`, `TMAP`, `OBJS`, `PALE` and `TILE` as implemented by the cooker.
+- 0.2.1: room properties `attach` and `Class.variable`; the `@room` object in `OBJS`.
+- 0.2.2: room properties `effect`, `effect_a`, `effect_b`, `title`.
+- 0.2.3: room acoustics: `acoustics`, `echo`, `echo_feedback`, `echo_damping`, `muffle`.
+- 0.2.4: light: the `Light` object (up to 4, flickering together), room properties `lighting` and `ambient`, tileset property
+  `normal`, `LITE` (in the place of `ROOM`'s reserved field), the light layer (role 3);
+  `light_index` (shared or fitted levels of light, bit 7 of `LITE`'s count), `light_directions`;
+  `light_index = stream` (bit 6), `light_normals`, `light_band`; `light_index = hybrid` (bit 5),
+  `light_stream_banks`; `light_bands`, `light_normals` 3 to 7; `light_levels`, `light_curve`
+  (bit 7 of `LITE`'s count in mode palette: a light per level), `light_dither`; emissive pixels
+  (black in the normal map); the `Puddle` object.

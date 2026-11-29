@@ -1,0 +1,9 @@
+# The Debug menu's states of the test level (structure DebugState in debug.ms).
+table DebugState
+
+record DebugHeroStart {
+  title = "Hero: the first room"
+  order = 1
+  figure = #player
+  room = #test_room
+}

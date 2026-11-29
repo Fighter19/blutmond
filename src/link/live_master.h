@@ -16,21 +16,38 @@
 typedef struct BmLiveRemote
 {
   BmLiveHello hello;
-  uint32_t pairs[2 * BM_LIVE_HELLO_MAX_HASHES];  // hash, size of the chunks it has
+  uint32_t pairs[3 * BM_LIVE_MAX_CHUNKS];  // hash, size, offset of the chunks it has (hello.hashCount)
 } BmLiveRemote;
 
 typedef struct BmLivePushStats
 {
   uint32_t chunksSent, chunksResident;
   uint32_t bytesSent;          // chunk bytes sent (not counting the TOC)
+  uint32_t chunksLeftOut;      // a fitted push: chunks not sent (absent in the pack that arrives)
 } BmLivePushStats;
 
 bool bmLiveMasterHello(BmLinkMaster *pMaster, BmLiveRemote *pRemote);
 
 /// Sends the pack's table of contents and the chunks `pRemote` does not list (all of them if
-/// `pRemote` is NULL). Nothing changes on the runtime until bmLiveMasterApply.
+/// `pRemote` is NULL). A pack too large to go beside the running one there goes over it:
+/// then only chunks at the same offset are kept (if it fits there), or none. Nothing changes
+/// on the runtime until bmLiveMasterApply, unless the pack goes over the running one: the
+/// runtime then holds still from the first packet until a pack is applied.
 bool bmLiveMasterPushPack(BmLinkMaster *pMaster, const uint8_t *pPack, uint32_t size, uint32_t transferId,
                           const BmLiveRemote *pRemote, BmLivePushStats *pStats);
+
+/// The same; a pack larger than the runtime takes at all (its poolCapacity; runtime version 5
+/// on) is fitted: it arrives with the full table, but only these chunks keep their bytes, the
+/// rest are left out (BM_PACK_ENTRY_ABSENT, pack-format.md §0): every chunk no room names but
+/// the languages; the room `room` (its number, -1 none) and what it names; the rooms the runtime
+/// has (pRemote) with a door to it (the one it stands in); room 0; the other
+/// rooms in order, each whole where it still fits; then the languages. The game does not enter
+/// a room that is left out; a later push (fitted around another room) brings it.
+bool bmLiveMasterPushPackFor(BmLinkMaster *pMaster, const uint8_t *pPack, uint32_t size, uint32_t transferId,
+                             const BmLiveRemote *pRemote, int32_t room, BmLivePushStats *pStats);
+
+/// The number of the room with this id in the pack, or -1.
+int32_t bmLiveMasterFindRoom(const uint8_t *pPack, uint32_t size, const char *roomId);
 
 /// Applies a transfer (restart/hot) or the state sent with bmLiveMasterPutState (mode state).
 /// True if the runtime answered; check pStatus->result.

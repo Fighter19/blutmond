@@ -16,8 +16,25 @@ Everything is little endian. This is all a reader of today's packs needs, togeth
 chunk formats named in section 3.
 
 - **Header and table**: as in section 1. `format_major` 0 (another value is refused),
-  `format_minor` 1, `abi_major` 0, `abi_minor` 1, `flags` = the layout the cooker was asked
-  for (0 unless told otherwise; nothing reads it), `toc_offset` 36.
+  `format_minor` 2, `abi_major` 0, `abi_minor` 1, `flags` = the layout the cooker was asked
+  for in bits 0-3 (0 unless told otherwise; nothing reads it), bit 4 (`0x10`) an update pack
+  (below), `toc_offset` 36.
+- **Left-out chunks** (minor 2): the top two bits of an entry's `compression` byte are flags;
+  the compression itself is the low six. Bit 6 (`0x40`, absent): the chunk is not in this
+  pack; `offset` and `size` are 0, the rest of the entry (id, unpacked size, hash) is as in
+  the full pack. Reading it gives no data (`bmPackChunkData`, `bmPackChunkUnpack`). The table
+  keeps every entry, so chunk indices, room numbers and string ids are those of the full pack.
+  A room whose `ROOM` chunk is left out is not entered (`bmGameFindRoom` does not find it, a
+  door there does not open); a left-out `LANG` is not offered. `STRS` is never left out.
+  The cooker writes such a pack when told `--absent-room ID` (the room and every chunk only
+  left-out rooms name) or `--absent-kind KIND` (every chunk of that kind); the multiboot game
+  `game_mb` carries the test level without its five debug rooms, the Hall of Abilities and
+  the translations (76 KB instead of 89 KB). The live link leaves chunks out the same way to fit a pack to a
+  runtime (a fitted push, [runtime-abi.md](runtime-abi.md) §0).
+- **Update packs** (minor 2, reader and `bmPackMakeUpdate` only; nothing sends them yet):
+  bit 7 (`0x80`, in base) of an entry: the chunk lies in a base pack, at `offset` there. Such
+  a pack is opened with `bmPackOpenSet` and its base, which must not be an update itself;
+  every in-base chunk must lie inside the base.
 - **Opening a pack** fails if: the magic is wrong; `total_size` is larger than the data or
   smaller than 36; the table does not lie inside `total_size`; a chunk does not lie inside
   `total_size`; or (when asked to check) the CRC is wrong. Bytes after `total_size` are
@@ -26,8 +43,16 @@ chunk formats named in section 3.
   table, the chunks and the zero padding between them.
 - **`hash`** of a chunk: the same CRC-32 of its `size` bytes.
 - **Chunks** follow the table in table order, each padded with zeros to a multiple of 4.
-- **Compression** is not built: the cooker writes 0 and `unpacked_size = size`; the reader
-  gives no data for a chunk with another value.
+- **Compression**: the cooker compresses `TMAP` and `COLL` chunks with LZ77 (1, section 4)
+  where that makes them smaller, and only those whose rooms fit the runtime's unpack buffer:
+  every room that reads the chunk must have all its `TMAP`s and its `COLL` (each counted
+  once per use, rounded up to 4 bytes) at most `BM_PACK_ROOM_UNPACK_BYTES` (24 KB) unpacked.
+  A larger room's chunks stay uncompressed and are read in place. Every other chunk is
+  written with 0 and `unpacked_size = size`. `hash` and `size` are of the compressed bytes.
+  Entering a room unpacks its compressed chunks into the buffer (on the GBA with the BIOS,
+  `LZ77UnCompWram`: about 310,000 cycles for the test level's largest room, 20 KB);
+  `bmPackChunkData` gives no data for a compressed chunk, `bmPackChunkUnpack` does. On the
+  test level: 55 KB of maps and collision become 7 KB, the pack 122 KB becomes 74 KB.
 - **Categories**: 0 level, 1 graphics, 2 objects, 3 actors, 4 player, 5 scripts, 6 music,
   7 sound effects, 8 text, 9 meta. The runtime does not read them.
 - **Groups**: 0 global; `1 + n` for the n-th area; `256 + n` for the n-th room. The runtime
@@ -39,19 +64,22 @@ chunk formats named in section 3.
 - **Rooms** are numbered by the order of their `ROOM` chunks in the table, from 0. Room 0 is
   where a new game starts.
 - **What the cooker writes**, in this order: per area `VLAY`, `PALE`, `TILE`, then per room of
-  the area its `TMAP`s, `COLL`, `OBJS`, `ROOM`; then every `SPRT`, every `SONG`, `MODB`,
-  optionally `MODN`, and `STRS`.
-- **What the runtime reads**: `ROOM`, `TMAP`, `COLL`, `OBJS`, `PALE`, `TILE`, `SPRT`, `SONG`,
-  `MODB`, `MODN`, `STRS`. `VLAY` is written but not read; where things go in video memory is
+  the area (if lit: its light layer's `TMAP` and its `LITE`) its `TMAP`s, `COLL`, `OBJS`, `ROOM`; then every `SPRT`, `SPRD`, every `FIGR`, every `SONG`, every `FONT`,
+  every `MODB`, `CLSD`, optionally `MODN`, every `DTAB`, the `LANG`s, `CCOR` (unless left out), and `STRS`.
+- **What the runtime reads**: `ROOM`, `TMAP`, `COLL`, `OBJS`, `LITE`, `PALE`, `TILE`, `SPRT`, `SPRD`, `FIGR`, `SONG`,
+  `FONT`, `MODB`, `CLSD`, `MODN`, `DTAB`, `LANG`, `WRLD`, `MIGR`, `CCOR`, `STRS`. `VLAY` is written but not read; where things go in video memory is
   fixed in the runtime ([runtime-core.md](runtime-core.md) §6).
 - **Limits**: 3 graphics layers per room; 255 areas; the tiles of an area must fit the
-  profile (GBA: 1024); 16 palette banks; a pack pushed over the link has at most 512 chunks
-  and must fit the runtime's content buffer ([link-protocol.md](link-protocol.md) §3).
-- **Sharing**: tiles are merged (with flips) per area and palettes are packed per area.
-  Identical assets are not merged across chunks, and nothing decides between global, area
-  and room level: sprites, songs and scripts are always global.
+  profile (GBA: 1024); 15 background palette banks (the 16th is the UI's); a pack pushed over the link has at most 512 chunks
+  and must fit the runtime's content pool ([runtime-abi.md](runtime-abi.md) §0).
+- **Sharing**: tiles are merged (with flips) per area and palettes are packed per area. A
+  room's `TMAP` or `COLL` chunk that is byte for byte one an earlier room has is not written
+  again: the room's header refers to the earlier chunk, which stays in the group of the room
+  that came first (the four effect rooms of the test level share their maps and collision:
+  22 KB less). Other identical assets are not merged across chunks, and nothing decides
+  between global, area and room level: sprites, songs and scripts are always global.
 
-Not built: `RCHN`, `META`, `SHAP`, `CLAS`, `SCHM`, `EFCT`, `SFX `, `WRLD`; the layouts other
+Not built: `RCHN`, `META`, `SHAP`, `CLAS`, `SCHM`, `EFCT`, `SFX `; the layouts other
 than writing chunks in the order above; `bmpack relayout`; the `stream` way of section 2.4 as
 described there (the link sends whole packs, chunk by chunk, skipping what the runtime has:
 section 5).
@@ -68,7 +96,7 @@ chunk data ...            (each chunk 4-byte aligned, zero padded)
 struct BmPackHeader {          // 36 bytes
     char magic[4];             // "BMPK"
     u16  format_major;         // 0 in this draft
-    u16  format_minor;         // 1
+    u16  format_minor;         // 2
     u16  abi_major;            // runtime API version the pack needs (runtime-abi.md)
     u16  abi_minor;
     char profile[4];           // "GBA ", "SNES", "HOST"
@@ -85,7 +113,7 @@ struct BmChunkEntry {          // 24 bytes
     u32  offset;               // from the start of the pack
     u32  size;                 // stored size
     u32  unpacked_size;        // size after decompression (= size when not compressed)
-    u8   compression;          // section 4
+    u8   compression;          // section 4 (bits 0-5); bit 6 absent, bit 7 in base (§0)
     u8   category;             // streaming.md §3: level, graphics, objects, actors, ...
     u16  group;                // load group, section 2; 0 = global
     u32  hash;                 // CRC-32 of the unpacked data; used by the live link
@@ -227,25 +255,148 @@ and, if the runtime reads it directly, adding a storage back end (see
 | `TILE` | tile graphics, 4 or 8 bpp, profile tile format |
 | `TMAP` | tile map of one layer, profile map entry format |
 | `ROOM`, `COLL`, `SHAP`, `OBJS` | room data, see [room-format.md](room-format.md) §7 |
+| `LITE` | the light of a lit room ([room-format.md](room-format.md) §1, §7) |
 | `EFCT` | raster effect: per-line register tables |
 | `SPRT` | one sprite: palette bank, tiles, frames as hardware sprite pieces, hitboxes, animations ([sprite-format.md](sprite-format.md)) |
 | `SONG` | one song or sound effect: instruments, note events and its samples ([sound-format.md](sound-format.md)) |
 | `SFX ` | sound effects |
-| `MODB` | script module: classes, variables, states, functions and bytecode ([mondskript.md](mondskript.md) §11) |
-| `MODN` | the same scripts as machine code for one machine, with the list of addresses to patch when it is loaded ([mondskript.md](mondskript.md) §12); optional |
-| `WRLD` | world map: rooms, positions, door links, map screen data |
+| `MODB` | script module: classes, variables, states, functions and bytecode ([mondskript.md](mondskript.md) §11); one per class, in the order of the scripts' file names |
+| `SPRD` | the sprites' directory: `u16 count; u16 0`, then for each sprite `u16` its name (a string id) and `u16` its `SPRT` chunk's index. The runtime opens a sprite by its name without looking through the pack |
+| `CLSD` | the classes' directory: `u16 count; u16 0`, then for each class (in the order of the `MODB` chunks, each one's classes in theirs) `u32` the FNV-1a hash of its name, `u8` its kind, `u8` its index in its module, `u16` which `MODB` chunk it is in (counting them from 0). A class's index is its place here. The runtime finds classes by it without opening a module |
+| `MODN` | the same scripts as machine code for one machine, one image with a module per `MODB`, with the list of addresses to patch when it is loaded ([mondskript.md](mondskript.md) §12); optional |
+| `DTAB` | the records of one structure, read in place ([data-format.md](data-format.md) §3) |
+| `FONT` | one font, or a part of one, section 3.1 |
+| `LANG` | one language: translations of the pack's texts, section 3.2 |
+| `MIGR` | the save layouts of earlier versions ([state.md](state.md) §7) |
+| `CCOR` | a colour correction for a screen, section 3.3 |
+| `WRLD` | world map: where the rooms lie, their cells' walls and doors ([world-format.md](world-format.md) §3) |
 
 Readers MUST skip chunk types they do not know.
+
+### 3.1 Fonts
+
+A font is an image of glyph cells and a file `name.bmfont` next to it:
+
+```xml
+<font version="1" name="font" image="font.png" cell_w="8" cell_h="8">
+ <range first="32" count="95"/>      <!-- code points, in the order of the cells -->
+</font>
+```
+
+Cells are read row by row from the top left of the image; the ranges give their characters
+(Unicode code points up to 0xFFFF; numbers decimal or `0x...`). Bright opaque pixels (alpha
+and luminance from 128) are the ink, the rest is background; a drawn shadow is ignored, the
+runtime adds its own. The font's name is the `name` attribute, else the file's stem. **One
+font may be made of several files** with the same name and different characters (ASCII in
+one, accented letters in another, kana in a third): each is a chunk, and a reader looks in all
+of them. Two files of one font that share a character are an error. The chunk (category
+graphics):
+
+```
+u16 name            string id
+u8  cell_w, cell_h  8 and 8 (8 x 16 is allowed in the file; the runtime reads 8 x 8 only)
+u8  2               version
+u8  0
+u16 range_count, glyph_count
+u16 0
+ranges { u16 first code point; u16 count; u16 first glyph; u16 0 } [range_count], by code point
+u8  rows[glyph_count * cell_h]   per glyph one byte per row: bit x set = ink at pixel x
+```
+
+The runtime (`src/ui/ui.h`) makes a 4 bpp tile of a glyph when it is drawn: ink colour 1, a
+shadow (colour 2) where the pixel above left is ink and the pixel is not, the ground
+transparent or the frame's inside (colour 3). Only the glyphs on screen are tiles (a cache of
+224), so a font can have more characters than video memory holds. The engine's font is
+`assets/engine/font.bmfont` (ASCII) and `font_latin.bmfont` (the letters and quotes French and
+German need), drawn by `tools/make_engine_font.py`.
+
+### 3.2 Languages
+
+The pack's strings (`STRS`) are the **main language**. A translation file per further
+language, `xx.bmlang`, UTF-8:
+
+```
+# de.bmlang
+language de "Deutsch"
+"Short Sword" = "Kurzschwert"
+```
+
+Each line pairs a text of the main language, exactly as it is in the scripts and records, with
+its translation (`\"`, `\\` and `\n` inside quotes; `#` starts a comment). A translation of a
+text the pack does not have is reported as a warning. With at least one language file the
+cooker writes a `LANG` chunk (category text) for the main language (code `en`, name `English`,
+no entries) and then one per language, in the order their first files are given. A language
+may come in several files (a part of the game keeping its texts beside it: Mitsuki's
+prologue, `assets/mitsuki/home/lang/`): their translations are put together, the first file's
+name kept. Each chunk:
+
+```
+u16 code            string id ("de")
+u16 name            string id ("Deutsch"), in that language
+u16 count
+u16 0
+entries { u16 string id; u16 0; u32 offset of the translation in the chunk } [count], by id
+texts               UTF-8, each ending in a zero byte
+```
+
+Languages are numbered in the order of the `LANG` chunks, 0 the main one. A text is shown in
+a language through its string id: the entry with that id, else the main language's string
+(`src/ui/text.h`). Text is UTF-8 on every machine; a character the font lacks is drawn as `?`.
+The language chosen is an option, kept in the save memory apart from the save game
+(runtime-core.md §6).
+
+**Other scripts (Japanese).** Nothing in the format is Latin-only: a `ja.bmlang` with UTF-8
+text works as it is, and the cooker reports, per language, the characters no font of the pack
+has. What Japanese still needs: a font with kana and the kanji used (another `.bmfont` of the
+font, ranges U+3040-U+30FF and the kanji), glyphs larger than 8 x 8 for kanji to be legible (the
+file takes 8 x 16 cells; the runtime draws 8 x 8 only so far, a 16 x 16 glyph would be four
+cache tiles), at most 224 different characters on one screen (the glyph cache), and line
+breaks between any two characters rather than at spaces.
+
+### 3.3 Colour correction
+
+The colours of a game are drawn on a PC screen; the AGB-001's screen (no light of its own)
+shows them darker and with the channels mixed. `CCOR` holds a correction the runtime applies
+to every colour on its way to palette memory (`src/graphics/public/color.h`), after lighting:
+
+```
+u8  version          1
+u8  screen           1: AGB-001
+u16 0
+s16 matrix[9]        row major (red, green, blue out), 4096 = 1.0
+u8  curve[32]
+```
+
+A channel is `curve[clamp((m0 * r + m1 * g + m2 * b) >> 12, 0, 31)]`. The cooker bakes the
+AGB-001's correction by default (the inverse of the mixing of the gba-colors shader by
+Pokefan531, each row adding up to 1.0, and its brightening curve); `bmcook --color-correction
+none` leaves the chunk out, and the snes profile never has one. Colours that the colour effect
+adds to others (the light layer) are not corrected: the sum of two corrected colours is not
+the corrected sum.
+
+The light costs (almost) nothing more with the correction on, which matters more than
+exactness on the GBA: the room's colours (palette mode) and the lit sprite banks' are mixed once
+(a room entered, the correction switched, a bank given another sheet), and every frame the
+light's kernels only look up the curve for each channel they lit (`src/world/light.c`). The mix
+is so taken before the light's colour instead of after: the same for white light, a little off
+in hue for a coloured one. The `light_mgba_*_corrected` tests hold the halls to the same cycle
+budget as without the correction.
+
+The player chooses in the system menu between the corrected and the original colours; the
+choice is kept with the options in the save memory (byte 5 of the options: 0 not chosen, 1
+corrected, 2 original). Not chosen, a GBA's own screen gets the corrected colours and
+everything else the original ones: a DS (its BIOS checksum), mGBA and no$gba (their debug
+registers) and the PC. A GBA SP cannot be told from an AGB-001 and counts as one.
 
 ## 4. Compression
 
 | Value | Method | Notes |
 |---|---|---|
 | 0 | none | |
-| 1 | LZ77, GBA BIOS format | can be decompressed straight to VRAM with the BIOS (`LZ77UnCompVram`) |
+| 1 | LZ77, GBA BIOS format | u32 `0x10 \| unpacked_size << 8`, then groups of a flag byte (high bit first) and eight items: a literal byte, or for a set flag two bytes: length - 3 in the top 4 bits, distance - 1 in the other 12 (copies may overlap). Unpacked into EWRAM with the BIOS (`LZ77UnCompWram`); `LZ77UnCompVram` would need distances of 2 or more |
 | 2 | LZ4 block format | faster to decompress into EWRAM |
 
-The cooker picks per chunk; tile data for VRAM SHOULD use 1.
+The cooker uses 1 for `TMAP` and `COLL` (section 0); 2 is not built.
 
 ## 5. Delta transfer
 

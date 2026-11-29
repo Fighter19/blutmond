@@ -18,9 +18,9 @@
 #include "pack.h"
 #include "state.h"
 
-#define BM_LIVE_RUNTIME_VERSION 1
+#define BM_LIVE_RUNTIME_VERSION 6   // 5: takes packs that leave chunks out (fitted push); 6: asks for rooms (HELLO's wanted room)
 #define BM_LIVE_MAX_CHUNKS 512
-#define BM_LIVE_STATE_CAPACITY 1024
+#define BM_LIVE_STATE_CAPACITY 3328
 
 // Input mirror (below): key changes kept on each side, and how often the state is compared.
 #define BM_LIVE_INPUT_CHANGES 16
@@ -41,7 +41,7 @@ typedef enum BmLiveResult {
   BM_LIVE_OK = 0,
   BM_LIVE_ERROR_TRANSFER,     // unknown transfer, or chunks missing
   BM_LIVE_ERROR_CRC,          // the assembled pack does not match its checksum
-  BM_LIVE_ERROR_TOO_LARGE,    // does not fit into a content buffer
+  BM_LIVE_ERROR_TOO_LARGE,    // larger than the content pool
   BM_LIVE_ERROR_PACK,         // the game refused the pack
   BM_LIVE_ERROR_STATE,        // state data of another layout
   BM_LIVE_ERROR_UNSUPPORTED,  // mode not available yet
@@ -57,10 +57,18 @@ typedef struct BmLiveHooks
   /// kept, the current room reloaded around the player). `pPack` stays valid until the next
   /// successful call.
   bool (*usePack)(void *pContext, const BmPack *pPack, BmLiveMode mode, const char *roomId);
+  /// The running pack is about to be overwritten by the one arriving (it does not fit beside
+  /// it): from now on nothing may read it, until usePack gives a new one. Keep in RAM what a
+  /// later reload needs of the old pack. NULL: such a pack is refused as too large.
+  void (*releasePack)(void *pContext);
   /// After state was loaded: rebuild what is derived (bmGameAfterLoad).
   bool (*afterStateLoad)(void *pContext);
   /// Current frame, room and coarse player position for STATUS.
   void (*status)(void *pContext, uint32_t *pFrame, uint32_t *pRoomIndex, int16_t *pX, int16_t *pY);
+  /// A room the game waits for (a door into one its pack left out): the string id of its id + 1,
+  /// 0 none. Told in HELLO (runtime version 6); the master answers with a pack that has it. NULL:
+  /// never.
+  uint16_t (*wantedRoom)(void *pContext);
 } BmLiveHooks;
 
 /// Region table (runtime-abi.md §3): what the runtime keeps and what content owns.
@@ -79,13 +87,22 @@ typedef struct BmLive
   BmLinkSlave slave;
   BmLiveHooks hooks;
 
-  // Two content buffers; the active pack is in one of them or elsewhere (ROM).
-  uint8_t *pBuffers[2];
-  uint32_t capacity;
-  BmPack active;
-  int8_t activeBuffer;        // -1: the active pack is not in a content buffer
+  // The content pool: packs that arrive are placed in it (placePack). The running pack is at
+  // one end of it, or outside (ROM, an embedded pack of a cartridge); an arriving one goes to
+  // the free end, so the free space is never split. Two packs that do not fit together: the
+  // arriving one overwrites the running one, which is released first (packReleased). If it
+  // fits where the running one starts, it goes there and every chunk at the same offset with
+  // the same hash and size stays where it is (inPlace); the old chunk table is kept meanwhile
+  // at the pool's end (pOldChunks: offset, size, hash).
+  uint8_t *pPool;
+  uint32_t poolSize;
+  BmPack active;              // size 0 while released
+  bool packReleased;          // no pack to run: the game holds still (bmLiveWaiting)
+  bool inPlace;               // this transfer goes over the running pack, keeping chunks
+  uint32_t *pOldChunks;
+  uint32_t oldChunkCount;
 
-  // Pack transfer into the buffer that is not active.
+  // Pack transfer into the place placePack found.
   uint32_t transferId;
   uint32_t totalSize;
   uint8_t *pStaging;
@@ -100,7 +117,10 @@ typedef struct BmLive
   uint8_t pendingCount;
 
   uint8_t statePut[BM_LIVE_STATE_CAPACITY];
-  uint32_t statePutSize;
+  uint32_t statePutSize;      // set when the last part of a STATE_PUT arrived
+
+  // STATE_DATA being sent: the serialised state in parts, like the PPU snapshot.
+  uint32_t stateOutOffset, stateOutEnd;
 
   // PPU_SNAPSHOT being sent: parts from snapshotOffset up to snapshotEnd, as the send ring
   // has room (a few per frame).
@@ -143,11 +163,32 @@ typedef struct BmLive
 
   BmLiveRegion regions[BM_LIVE_REGIONS];
   uint32_t applied, chunksCopied, chunksReceived;
+  uint32_t bytesIn;           // this transfer: chunk bytes received or kept (for its progress)
 } BmLive;
 
-/// `pBuffers` are two buffers of `capacity` bytes for packs; `pPack` is the pack running now.
-void bmLiveInit(BmLive *pLive, const BmLiveHooks *pHooks, uint8_t *pBuffer0, uint8_t *pBuffer1, uint32_t capacity,
-                const BmPack *pPack);
+/// How far a pack transfer has come (for a loading box): `receiving` once its table of chunks
+/// is there, then the chunks there and all, and the bytes there (received, or kept from the
+/// running pack) of the pack's size.
+typedef struct BmLiveProgress
+{
+  bool receiving;
+  uint32_t chunks, chunkCount;
+  uint32_t bytes, totalBytes;
+} BmLiveProgress;
+
+void bmLiveGetProgress(const BmLive *pLive, BmLiveProgress *pProgress);
+
+/// `pPool` is `poolSize` bytes for packs that arrive (4-byte aligned); `pPack` is the pack
+/// running now, which may lie at the start or the end of the pool (a multiboot image's
+/// embedded pack) or anywhere outside it.
+void bmLiveInit(BmLive *pLive, const BmLiveHooks *pHooks, uint8_t *pPool, uint32_t poolSize, const BmPack *pPack);
+
+/// The largest pack that can arrive while the running one stays.
+uint32_t bmLiveRoomBeside(const BmLive *pLive);
+
+/// The largest pack that can go over the running one at its place, keeping its chunks that
+/// stay at the same offset (0: none).
+uint32_t bmLiveRoomInPlace(const BmLive *pLive);
 
 /// Starts listening on the serial port.
 void bmLiveStart(BmLive *pLive);
@@ -161,6 +202,13 @@ void bmLiveFrame(BmLive *pLive);
 
 /// True while a PPU snapshot is being sent. The game should stand still meanwhile (skip its
 /// frame, keep calling bmLiveFrame), so the snapshot shows one moment and not a mix of frames.
+/// True while there is no pack to run (it was released for one arriving): the game must hold
+/// still and read nothing of its pack.
+static inline bool bmLiveWaiting(const BmLive *pLive)
+{
+  return pLive->packReleased;
+}
+
 static inline bool bmLiveCapturing(const BmLive *pLive)
 {
   return pLive->snapshotOffset < pLive->snapshotEnd;
@@ -220,6 +268,11 @@ bool bmLiveLog(BmLive *pLive, const char *pText);
 #define BM_LIVE_CHUNK_DATA_HEADER 12
 #define BM_LIVE_CHUNK_DATA_MAX (BM_LINK_MAX_PAYLOAD - BM_LIVE_CHUNK_DATA_HEADER)
 
+/// STATE_DATA and STATE_PUT: u32 offset, u32 total size, then data; a state larger than one
+/// packet goes in several, in order.
+#define BM_LIVE_STATE_HEADER 8
+#define BM_LIVE_STATE_DATA_MAX (BM_LINK_MAX_PAYLOAD - BM_LIVE_STATE_HEADER)
+
 /// PPU_SNAPSHOT: request u32 offset, u32 length (0: to the end); each answer u32 offset,
 /// u32 total size, then data.
 #define BM_LIVE_SNAPSHOT_HEADER 8
@@ -249,14 +302,18 @@ typedef struct BmLiveHello
   uint16_t protocolVersion, runtimeVersion;
   uint16_t abiMajor, abiMinor;
   uint32_t profile;
-  uint32_t contentCapacity;
+  uint32_t contentCapacity;   // the largest pack it takes while the running one stays
   uint32_t activeSize;
   uint32_t activeCrc;
   uint32_t chunkCount;        // chunks of the active pack
   uint32_t hashCount;         // pairs that follow (may be fewer than chunkCount)
+  uint32_t poolCapacity;      // the largest pack it takes at all, overwriting the running one
+  uint32_t inPlaceCapacity;   // the largest that goes over it keeping chunks in place (0: none)
+  uint32_t wantedRoom;        // runtime version 6: the room the game waits for (string id + 1, 0 none)
 } BmLiveHello;
-#define BM_LIVE_HELLO_SIZE 32
-#define BM_LIVE_HELLO_MAX_HASHES ((BM_LINK_MAX_PAYLOAD - BM_LIVE_HELLO_SIZE) / 8)
+#define BM_LIVE_HELLO_SIZE 40
+#define BM_LIVE_HELLO_ENTRY 12   // per chunk listed: hash, size, offset
+#define BM_LIVE_HELLO_MAX_HASHES ((BM_LINK_MAX_PAYLOAD - BM_LIVE_HELLO_SIZE - 4) / BM_LIVE_HELLO_ENTRY)   // room for the wanted room after them
 
 /// STATUS: kind (0 report, 1 answer to APPLY), result, mode, then transfer id, frame, room,
 /// x, y, applied count.

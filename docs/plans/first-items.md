@@ -1,6 +1,50 @@
 # Plan: the first weapons, spells, abilities, consumables and armour
 
-Status: plan, nothing built. Milestone M15 in [../PLAN.md](../PLAN.md).
+Status: step 1 built: the structures of section 2 and every record of sections 3 to 7 are in
+the test project (`assets/test_room/data`: `items.ms` and one `.bmdata` file per table), cooked
+into the pack. Step 2 built: `WeaponSwing` (`assets/test_room/scripts/weapon_swing.ms`) for the
+Short Sword and the Dagger, each on a `WeaponStand` (the sword near the start, the dagger in
+the second room) that gives and equips it; a `slash` animation for the player (32 wide); the
+training dummy (no drawing and no number yet); the bat with 4 health from its record, struck
+back home and defeated after two strikes of the sword. The autopilot fights the bat, so the
+recorded play-through of the tests (host and mGBA, the same picture and state) now contains the
+fight. Equipping is `equip(slot, record)` from a script, not yet through roles and a menu; the
+weapon slot is 0. Steps 3 and 4 built in part: equipment through the Equipment menu (a script,
+ui.md), armour's stats while worn (`ArmourStats`, the default behaviour of armour; the
+weapon's own stats through `WeaponSwing`), the damage rule with defence (`max(1, damage -
+Defence)`; elements not yet), the most health from MaxHealth, potions used in the Items page.
+And a first boss: Vesper, the moon bat, in a third room (the boss hall), with an intro where it
+speaks (`say`), a fight with dives (an armed bite) and fireballs (objects made at run time
+that arm their own hit box), a health bar, and the Iron Helm it drops; defeated it stays so.
+The bat drops a potion half of the time. The autopilot plays all of it, and the picture at
+frame 4100 is the same on the PC and the GBA. Steps 3 and 4 since then: the element rule
+(weak x 1.5, resists x 0.5; the bat's kind is weak to Holy, enemies name `weak` and `resists`,
+armour's `resists` counts while worn: the Ember Cloak halves fire); `ArmourHeavy` (Chain Mail:
+6 % slower) and `ArmourThorns` (the Thorn Band strikes back for 2 through `strike_back` from
+its `hit()`); mana (20 plus MaxMana, 1 back every 90 frames); consumables used through their
+behaviour (`use_item` attaches it for a frame in slot 7): `UseRestore` for potions and the
+mana vial (nothing taken when nothing would be restored), `UseReturn` for the Return Feather
+(to the last save point, or the start); the quick slots (L and Select), set in the Items page
+with L and R; luck adds 2 % per point to the bat's drop. The structures have their roles (structures.md step 4: `item`, `equip`, `usable`,
+`stat_source`): weapons and armour add their stats by themselves, `ArmourStats` only counts
+the element resisted. Not yet as the plan has it: icons and sounds, the stat preview of the Blood Ring's trade-off, a "no" sound;
+the Antidote's cure and the Fire Flask wait for steps 6 and 7 (effects, projectiles); the new
+items are not placed in the level yet (step 5, the room with the chests). Weapons strike with
+their element (`hit_box` takes one: the Flame Brand burns, its `#Ignite` waits for step 7). Armour names its slot with the game's
+`enum Slot` (Weapon, Spell, Head, Body, Accessory: the equipment slots 0 to 4) instead of a byte. Step 5 built in part: the abilities act while owned
+(the role `ability`, data-format.md §6: their stats count, their scripts are attached in the 4
+ability slots): Double Jump and Wall Jump are only stats the body step reads (AirJumps,
+WallSlide), `AbilityDash` (L: 12 frames at 3.5, then 30 to rest), `AbilityPound` (Down and
+Jump in the air, not Down and B, which is the weapon's stab: straight down as fast as the room
+lets things fall, 4 in the test level, not 6; landing strikes both sides for 6) and
+`AbilitySecondWind` (a `damage_in` filter: once, then 30 seconds to come back, not once per
+room: no script hears of a room change yet). A `Pedestal` gives each in the third room, the
+Hall of Abilities behind the boss hall (`ability_hall.tmx`): Double Jump and Second Wind on
+the floor, Dash on a ledge two jumps high, Wall Jump beyond a pit, Ground Pound atop a shaft
+climbed by wall jumps. Breakable blocks are built (room-format.md §3.7: the guard room's secret
+wall; a `Breakable` with `by = above` is what the cracked floor will be). Not yet: the chests,
+the cracked floor itself, player animations for the abilities; the Dash button is L, which also uses quick slot
+1. Steps 6 and 7 are open. Milestone M15 in [../PLAN.md](../PLAN.md).
 
 ## Dependencies
 
@@ -79,9 +123,19 @@ its script and adds its stats.
 | Chain Whip | 3 | 44 | 7 | 12 | | `WeaponWhip` | a hit box that grows over three frames |
 | Throwing Knives | 2 | | 5 | 8 | | `WeaponThrow` | `spawn` of a projectile actor (`Knife`), at most 2 at a time |
 | Flame Brand | 5 | 18 | 4 | 10 | Fire | `WeaponSwing` | a record copied from Short Sword; element; sends `#Ignite` to what it strikes; +2 `Attack` from its `stats` |
+| Lance | 4 | 30 | 6 | 12 | | `WeaponSwing` | `style = Thrust`: up and down straight thrusts (`thrust_up`, `thrust_down`), ahead `thrust` |
 
 Four scripts and one projectile class for six weapons. `WeaponSwing` is the one in
-attachable-scripts.md §3.
+attachable-scripts.md §3. It aims by the d-pad held when Attack is pressed: Up strikes above
+the head, Down sweeps low on the ground (`slash_low`) and strikes below the feet in the air
+(what it strikes bounces the player up at 4.5 px/frame), else ahead. How up and down strike is
+the weapon's `style`: `Slash` (swords) cuts in an arc, `slash_up` from ahead over the head to
+behind and `slash_down` from ahead under the feet to behind, with the hit boxes `blade` drawn
+on those frames (`arm(#blade)`); `Thrust` (the Lance) thrusts straight, a rectangle above or
+below (`aim`, `hit_box`) with `thrust_up` and `thrust_down`.
+While it swings the player cannot walk but keeps their speed, which fades on the ground, and
+steers in the air; a weapon's `ground_move` (Slide, Stop, Keep, Walk) and `air_move` (Steer,
+Keep, Drift) choose otherwise: the Dagger walks, the Great Axe stops and drifts.
 
 ## 4. Spells
 
@@ -148,6 +202,34 @@ Attachments in the free slots, with a lifetime:
 | `BurnEffect` | `#Ignite` | on enemies: 1 damage every 20 frames for 100 frames |
 | `FreezeEffect` | `#Freeze` | on enemies: no `tick` of the owner's own script while it lasts (the runtime skips a frozen owner), a blue palette |
 
+## 8b. Commands
+
+Special moves (runtime-core.md §13): records of the structure `Command` (data/items.ms), each
+an input (`#Down_DownFwd_Fwd_Attack`), a mana cost and a behaviour, belonging to a weapon or to
+a charm (an accessory) that gives it whatever the weapon. The Start menu's Commands page lists
+the ones the player has now with their keys.
+
+Every weapon has two at least. A weapon's moves are one script, `CommandStrike`, with the
+numbers in the record: `startup`, `hits` strikes `every` frames apart, `reach` (negative: both
+sides), `power` (percent of the weapon's attack), `dash` and `hop` at the start, `element`,
+`anim`.
+
+| Command | Of | Input | MP | What |
+|---|---|---|---|---|
+| Lunge | Short Sword (Flame Brand: of fire) | Down, Down-Fwd, Fwd + B | 4 | a dash forward, 200 % |
+| Rising Slash | Short Sword (Flame Brand: of fire) | Fwd, Down, Down-Fwd + B | 5 | a hop up, two cuts of 150 % |
+| Flame Burst | Flame Brand | Down, Down + B | 6 | fire 36 px around, three times, 120 % |
+| Flurry | Dagger | Fwd, Fwd + B | 2 | three stabs, 8 frames apart |
+| Slip Stab | Dagger | Back, Fwd + B | 3 | a hop back, a 40 px stab of 150 % |
+| Ground Breaker | Great Axe | Down, Down + B | 6 | after 14 frames one blow on both sides, 250 % |
+| Whirlwind | Great Axe | Back, Down-Back, Down, Down-Fwd, Fwd + B | 8 | four strikes around |
+| Long Lash | Chain Whip | Back, Fwd + B | 4 | 72 px, 150 % |
+| Twirl | Chain Whip | Down, Up + B | 5 | three strikes 40 px around, 80 % |
+| Volley | Throwing Knives | Down, Down-Fwd, Fwd + B | 4 | three strikes 96 px ahead |
+| Leaping Throw | Throwing Knives | Down, Up + B | 5 | a leap, two strikes 96 px ahead |
+| Blood Absorb | Crimson Charm | Up, Down + R | 6 | four pulses, 20 frames apart, strike 2 within 40 px on both sides; what is struck heals as much |
+| Gravity Flip | Moon Charm | Down, Up + A | 3 | the player walks on ceilings, or back |
+
 ## 9. What the test level gets
 
 - A **training dummy** with endless health that shows the last damage as a number
@@ -173,8 +255,7 @@ Attachments in the free slots, with a lifetime:
 | Objects at once | room objects + 2 knives + 1 bolt + 1 flask | pool of 16 |
 | Icons | 30 | 120 tiles, loaded as shown |
 
-The demo pack stays under the 48 KB a multiboot GBA can take if the third room is small;
-if not, the content buffers are the first thing to revisit (HARDWARE.md §1).
+A multiboot GBA takes packs up to about 140 KB (one content pool, runtime-abi.md §0).
 
 ## 11. Steps
 

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@ struct ObjectMarker
 {
   std::string type, name;
   int x = 0, y = 0, w = 0, h = 0;
+  std::vector<std::pair<std::string, std::string>> properties;   // as set in Tiled
 };
 
 struct HardwareUse
@@ -62,8 +64,21 @@ public:
   void setScripts(std::vector<std::string> paths) { scripts_ = std::move(paths); }
   /// Songs and sound effects that go into the level pack.
   void setSongs(std::vector<std::string> paths) { songs_ = std::move(paths); }
+  /// Record files (.bmdata) that go into the level pack.
+  void setData(std::vector<std::string> paths) { data_ = std::move(paths); }
+  void setFonts(std::vector<std::string> paths) { fonts_ = std::move(paths); }
+  void setFigures(std::vector<std::string> paths) { figures_ = std::move(paths); }
+  void setLanguages(std::vector<std::string> paths) { languages_ = std::move(paths); }
+  /// The world map (.bmworld; empty: none) that goes into the level pack.
+  void setWorld(std::string path) { world_ = std::move(path); }
+  /// The save layouts of earlier versions (.bmschema; empty: none).
+  void setSchemaHistory(std::string path) { schema_ = std::move(path); }
+  const std::string &world() const { return world_; }
   /// True if a room file changed on disk since the last cook (for hot reload).
   bool changedOnDisk() const;
+  /// True if a record file changed on disk since the last call (the first call only notes
+  /// the times). Record files have no panel of their own that saves them.
+  bool dataChangedOnDisk();
 
   const Report &report() const { return report_; }
   const std::string &error() const { return error_; }
@@ -89,7 +104,9 @@ private:
   void analyse();
 
   std::vector<std::string> rooms_;
-  std::vector<std::string> sprites_, scripts_, songs_;
+  std::vector<std::string> sprites_, scripts_, songs_, data_, fonts_, languages_, figures_;
+  std::string world_, schema_;
+  std::map<std::string, std::filesystem::file_time_type> dataTimes_;
   int current_ = -1;
   std::string profile_ = "gba";
   std::filesystem::file_time_type cookedTime_{};

@@ -61,6 +61,7 @@ bool RunSettings::set(const std::string &key, const std::string &value)
   if (key == "game") game = value;
   else if (key == "bmlink") bmlink = value;
   else if (key == "gba-image") gbaImage = value;
+  else if (key == "gba-rom") gbaRom = value;
   else if (key == "xboo") xboo = value;
   else if (key == "reset") reset = value;
   else if (key == "port") port = std::atoi(value.c_str());
@@ -189,7 +190,7 @@ bool Runner::pushHot(const std::string &packPath)
     {
       if (t == RunTarget::Pc && !game_) continue;
       std::vector<std::string> args = linkArgs(t);
-      args.insert(args.end(), {"push", packPath, "hot"});
+      args.insert(args.end(), {"push", packPath, "module"});
       queue({args, "Hot reload", t == RunTarget::Gba, {}, false});
     }
     return true;
@@ -200,7 +201,7 @@ bool Runner::pushHot(const std::string &packPath)
   // A newer cook replaces pushes still waiting.
   while (!jobs_.empty() && jobs_.back().what == "Hot reload") jobs_.pop_back();
   std::vector<std::string> args = linkArgs(target);
-  args.insert(args.end(), {"push", packPath, "hot"});
+  args.insert(args.end(), {"push", packPath, "module"});
   queue({args, "Hot reload", target == RunTarget::Gba, {}, false});
   return true;
 }

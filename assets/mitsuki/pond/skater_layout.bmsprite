@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sprite version="1" image="mitsuki_skate.png" normal="auto">
+<!-- The layout of Mitsuki on skates (assets/mitsuki/pond/skater.py, tools/sprite3d/make_sprite.py):
+     her poses (glide, pushing off right and left, the hop of a kick, braking), each in the
+     directions drawn (s, se, e, ne, n: frame = pose * 5 + direction); the engine draws the
+     others mirrored (src/world/skate.c). An animation per pose and direction. -->
+ <frame x="0" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="32" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="64" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="96" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="128" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="160" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="192" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="224" y="0" w="32" h="40" ax="16" ay="36"/>
+ <frame x="0" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="32" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="64" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="96" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="128" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="160" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="192" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="224" y="40" w="32" h="40" ax="16" ay="36"/>
+ <frame x="0" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="32" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="64" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="96" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="128" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="160" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="192" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="224" y="80" w="32" h="40" ax="16" ay="36"/>
+ <frame x="0" y="120" w="32" h="40" ax="16" ay="36"/>
+ <animation name="glide_s" loop="1">
+  <step frame="0" duration="60"/>
+ </animation>
+ <animation name="push_s" loop="1">
+  <step frame="5" duration="14"/>
+  <step frame="0" duration="6"/>
+  <step frame="10" duration="14"/>
+  <step frame="0" duration="6"/>
+ </animation>
+ <animation name="hop_s" loop="1">
+  <step frame="15" duration="60"/>
+ </animation>
+ <animation name="brake_s" loop="1">
+  <step frame="20" duration="60"/>
+ </animation>
+ <animation name="glide_se" loop="1">
+  <step frame="1" duration="60"/>
+ </animation>
+ <animation name="push_se" loop="1">
+  <step frame="6" duration="14"/>
+  <step frame="1" duration="6"/>
+  <step frame="11" duration="14"/>
+  <step frame="1" duration="6"/>
+ </animation>
+ <animation name="hop_se" loop="1">
+  <step frame="16" duration="60"/>
+ </animation>
+ <animation name="brake_se" loop="1">
+  <step frame="21" duration="60"/>
+ </animation>
+ <animation name="glide_e" loop="1">
+  <step frame="2" duration="60"/>
+ </animation>
+ <animation name="push_e" loop="1">
+  <step frame="7" duration="14"/>
+  <step frame="2" duration="6"/>
+  <step frame="12" duration="14"/>
+  <step frame="2" duration="6"/>
+ </animation>
+ <animation name="hop_e" loop="1">
+  <step frame="17" duration="60"/>
+ </animation>
+ <animation name="brake_e" loop="1">
+  <step frame="22" duration="60"/>
+ </animation>
+ <animation name="glide_ne" loop="1">
+  <step frame="3" duration="60"/>
+ </animation>
+ <animation name="push_ne" loop="1">
+  <step frame="8" duration="14"/>
+  <step frame="3" duration="6"/>
+  <step frame="13" duration="14"/>
+  <step frame="3" duration="6"/>
+ </animation>
+ <animation name="hop_ne" loop="1">
+  <step frame="18" duration="60"/>
+ </animation>
+ <animation name="brake_ne" loop="1">
+  <step frame="23" duration="60"/>
+ </animation>
+ <animation name="glide_n" loop="1">
+  <step frame="4" duration="60"/>
+ </animation>
+ <animation name="push_n" loop="1">
+  <step frame="9" duration="14"/>
+  <step frame="4" duration="6"/>
+  <step frame="14" duration="14"/>
+  <step frame="4" duration="6"/>
+ </animation>
+ <animation name="hop_n" loop="1">
+  <step frame="19" duration="60"/>
+ </animation>
+ <animation name="brake_n" loop="1">
+  <step frame="24" duration="60"/>
+ </animation>
+</sprite>

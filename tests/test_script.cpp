@@ -117,7 +117,8 @@ static const BmVmNativeModule *compileNative(const Module &module)
   if (std::system(command.c_str()) == 0)
   {
     void *lib = dlopen((base + ".so").c_str(), RTLD_NOW);
-    if (lib) native = static_cast<const BmVmNativeModule *>(dlsym(lib, "bm_native_module"));
+    const BmVmNativeImage *image = lib ? static_cast<const BmVmNativeImage *>(dlsym(lib, "bm_native_image")) : nullptr;
+    if (image) native = bmVmNativeFind(image, crc32(module.data));
     if (!native) printf("  cannot load %s.so: %s\n", base.c_str(), dlerror());
   }
   else printf("  the C made from the script does not compile: %s.c\n", base.c_str());
@@ -367,6 +368,231 @@ static void testErrors()
   TEST_ASSERT(m.diagnostics.size() == 2 && m.data.empty());
 }
 
+static const StructInfo *findStruct(const Module &m, const std::string &name)
+{
+  for (const StructInfo &s : m.structs)
+    if (s.name == name) return &s;
+  return nullptr;
+}
+
+static const StructField *findField(const StructInfo &s, const std::string &name)
+{
+  for (const StructField &f : s.fields)
+    if (f.name == name) return &f;
+  return nullptr;
+}
+
+static int32_t readLe(const std::vector<uint8_t> &d, size_t at, int size, bool sign)
+{
+  uint32_t v = 0;
+  for (int i = 0; i < size; i++) v |= uint32_t(d[at + size_t(i)]) << (8 * i);
+  if (sign && size < 4 && (v >> (8 * size - 1)) & 1) v |= ~0u << (8 * size);
+  return int32_t(v);
+}
+
+// Enums in classes: variables, values written Element.Fire (bare where the type is known),
+// comparisons; mixing two enums or an enum and a number is an error.
+static void testEnums()
+{
+  Run r(R"(enum Element { None, Fire, Ice, Holy }
+enum Mood { Calm, Angry }
+class T extends Actor;
+var Element E = Ice;
+var Mood M;
+event spawn() {
+  log(E == Element.Ice ? 1 : 0);
+}
+)");
+  // No '?:' in the language: the error says where.
+  TEST_ASSERT(!r.ok);
+  Run s(R"(enum Element { None, Fire, Ice, Holy }
+enum Mood { Calm, Angry }
+class T extends Actor;
+var Element E = Ice;
+var Mood M = Mood.Angry;
+const int ONE = 1;
+function bool is_fire(Element e) { return e == Element.Fire; }
+event spawn() {
+  if E == Element.Ice { log(1); }
+  E = Element.Fire;
+  if is_fire(E) { log(2); }
+  var Element local = Element.Holy;
+  if local != E { log(3); }
+  if M == Mood.Angry { log(4); }
+}
+)");
+  TEST_ASSERT(s.ok);
+  TEST_ASSERT(s.module.enums.size() == 2 && s.module.enums[0].values.size() == 4);
+  TEST_ASSERT(s.inst.fields[0] == 2 && s.inst.fields[1] == 1);   // defaults: Ice, Angry
+  TEST_ASSERT(s.module.classes[0].fields[0].typeLabel == "Element");
+  s.event(BM_SCRIPT_EVENT_spawn);
+  TEST_ASSERT((s.game.log == std::vector<int32_t>{1, 2, 3, 4}));
+  TEST_ASSERT(s.game.errors.empty());
+
+  const char *decl = "enum Element { None, Fire }\nenum Mood { Calm, Angry }\nclass T extends Actor;\nvar Element E;\nvar Mood M;\n";
+  TEST_ASSERT(firstError(std::string(decl) + "event tick() { E = M; }\n").find("must be Element, this is Mood") != std::string::npos);
+  TEST_ASSERT(firstError(std::string(decl) + "event tick() { E = 1; }\n").find("must be Element, this is int") != std::string::npos);
+  TEST_ASSERT(firstError(std::string(decl) + "event tick() { if E == M { } }\n").find("between Element and Mood") != std::string::npos);
+  TEST_ASSERT(firstError(std::string(decl) + "event tick() { E = Element.Ice; }\n").find("'Ice' is not a value of Element") != std::string::npos);
+  TEST_ASSERT(firstError(std::string(decl) + "event tick() { if E < Element.Fire { } }\n").find("needs numbers") != std::string::npos);
+  TEST_ASSERT(firstError("enum E { A, A }\nclass T extends Actor;\n").find("twice") != std::string::npos);
+  TEST_ASSERT(firstError("enum E { }\nclass T extends Actor;\n").find("at least one value") != std::string::npos);
+}
+
+// Structures: layout in declaration order with alignment, a base structure's fields in front,
+// sizes a multiple of 4, defaults; across files and in any order of declaration.
+static void testStructures()
+{
+  Module m = compile({{"items.ms", R"(
+struct Item {
+  text  title = "Nothing";
+  name  icon;
+  short price = 10;
+  ubyte max_stack = 1;
+}
+struct Weapon is Item {
+  int      attack    = 1;
+  byte     reach     = -3;
+  Element  element   = Fire;
+  name     swing     = #Slash;
+  sound    sfx;
+  attach   behaviour = WeaponSwing;
+  fix      speed     = 1.5;
+  record<Weapon> upgrade = #FlameBrand;
+  Stats    bonus;
+  short[3] combo     = 7;
+}
+)"},
+                      {"types.ms", R"(
+enum Element { None, Fire, Ice }
+struct Stats { byte strength = 2; byte luck; }
+)"}},
+                     stringId);
+  for (const Diagnostic &d : m.diagnostics) printf("  %s:%d: %s\n", d.file.c_str(), d.line, d.message.c_str());
+  TEST_ASSERT(m.ok());
+  TEST_ASSERT(m.classes.empty() && m.structs.size() == 3);   // files without a class are fine
+  const StructInfo *item = findStruct(m, "Item"), *weapon = findStruct(m, "Weapon"), *stats = findStruct(m, "Stats");
+  TEST_ASSERT(item && weapon && stats);
+  if (!item || !weapon || !stats) return;
+  // Item: title 0, icon 2, price 4, max_stack 6, size 8.
+  TEST_ASSERT(item->size == 8 && findField(*item, "max_stack")->offset == 6);
+  TEST_ASSERT(stats->size == 4 && stats->defaults[0] == 2);
+  // Weapon: Item's 8 bytes, attack 8, reach 12, element 13, swing 14, sfx 16, behaviour 18,
+  // speed 20, upgrade 24, bonus 28 (Stats, padded to 4 bytes), combo 32 (3 x 2), end 38, size 40.
+  struct { const char *name; int offset; BmDataType type; } expected[] = {
+      {"title", 0, BM_DATA_TEXT},    {"attack", 8, BM_DATA_INT},     {"reach", 12, BM_DATA_BYTE},  {"element", 13, BM_DATA_ENUM},
+      {"swing", 14, BM_DATA_NAME},   {"sfx", 16, BM_DATA_SOUND},     {"behaviour", 18, BM_DATA_ATTACH}, {"speed", 20, BM_DATA_FIX},
+      {"upgrade", 24, BM_DATA_RECORD}, {"bonus", 28, BM_DATA_STRUCT}, {"combo", 32, BM_DATA_SHORT}};
+  for (const auto &e : expected)
+  {
+    const StructField *f = findField(*weapon, e.name);
+    TEST_ASSERT(f != nullptr);
+    if (!f) continue;
+    if (f->offset != e.offset || f->type != e.type) printf("  %s at %d, type %s\n", e.name, f->offset, dataTypeName(f->type));
+    TEST_ASSERT(f->offset == e.offset && f->type == e.type);
+  }
+  TEST_ASSERT(weapon->size == 40 && weapon->fields.size() == 14 && weapon->fields[0].inherited && !weapon->fields[4].inherited);
+  TEST_ASSERT(findField(*weapon, "combo")->count == 3 && findField(*weapon, "combo")->typeLabel == "short[3]");
+  TEST_ASSERT(findField(*weapon, "upgrade")->detail == "Weapon" && findField(*weapon, "element")->detail == "Element");
+  // Defaults.
+  const std::vector<uint8_t> &d = weapon->defaults;
+  TEST_ASSERT(d.size() == 40);
+  TEST_ASSERT(s_strings[size_t(readLe(d, 0, 2, false))] == "Nothing");
+  TEST_ASSERT(readLe(d, 4, 2, true) == 10 && d[6] == 1);
+  TEST_ASSERT(readLe(d, 8, 4, true) == 1 && readLe(d, 12, 1, true) == -3 && d[13] == 1);
+  TEST_ASSERT(s_strings[size_t(readLe(d, 14, 2, false))] == "Slash");
+  TEST_ASSERT(readLe(d, 16, 2, false) == BM_DATA_NONE_ID);
+  TEST_ASSERT(s_strings[size_t(readLe(d, 18, 2, false))] == "WeaponSwing");
+  TEST_ASSERT(readLe(d, 20, 4, true) == 384);
+  TEST_ASSERT(uint32_t(readLe(d, 24, 4, false)) == nameKey("FlameBrand"));
+  TEST_ASSERT(d[28] == 2 && d[29] == 0);                       // Stats' own defaults
+  TEST_ASSERT(readLe(d, 32, 2, true) == 7 && readLe(d, 36, 2, true) == 7 && d[38] == 0);
+  TEST_ASSERT(nameKey("") == 2166136261u && nameKey("a") == 0xe40c292cu);   // FNV-1a, as src/world/actors.c
+
+  // Errors.
+  auto err = [](const std::string &text) {
+    Module e = compile({{"s.ms", text}}, stringId);
+    return e.diagnostics.empty() ? std::string() : e.diagnostics[0].message;
+  };
+  TEST_ASSERT(err("struct A { B b; }\nstruct B { A a; }\n").find("contains itself") != std::string::npos);
+  TEST_ASSERT(err("struct A { int[17] big; }\n").find("grows beyond 64 bytes") != std::string::npos);
+  TEST_ASSERT(err("struct A { byte b = 300; }\n").find("does not fit") != std::string::npos);
+  TEST_ASSERT(err("struct A { float f; }\n").find("not a type") != std::string::npos);
+  TEST_ASSERT(err("struct A { int x; }\nstruct B is A { int x; }\n").find("exists already") != std::string::npos);
+  TEST_ASSERT(err("struct A is Nope { }\n").find("no structure 'Nope'") != std::string::npos);
+  TEST_ASSERT(err("struct A { record<Nope> r; }\n").find("no structure 'Nope'") != std::string::npos);
+  TEST_ASSERT(err("enum E { X }\nstruct A { E e = Y; }\n").find("'Y' is not a value of E") != std::string::npos);
+  TEST_ASSERT(err("struct A { int x; }\nstruct A { int y; }\n").find("declared twice") != std::string::npos);
+  std::string many = "struct A {";
+  for (int i = 0; i < 33; i++) many += " bool f" + std::to_string(i) + ";";
+  TEST_ASSERT(err(many + " }\n").find("at most 32 fields") != std::string::npos);
+}
+
+// One module per class (attachable-scripts.md §4): each verifies on its own, holds one class
+// with its own functions and constants, and does not change when another class's script does.
+static void testOneModulePerClass()
+{
+  const std::string a = "class A extends Actor;\nvar int V = 100000;\nfunction int f(int x) { return x * 3; }\nevent spawn() { V = f(V) + 70000; }\n";
+  const std::string b1 = "class B extends Actor;\nvar int W;\nfunction int g() { return 123456; }\nevent tick() { W = g(); log(W); }\n";
+  const std::string b2 = "class B extends Actor;\nvar int W;\nfunction int h() { return 1; }\nfunction int g() { return 654321 + h(); }\nevent tick() { W = g(); }\n";
+  Module m1 = compile({{"a.ms", a}, {"b.ms", b1}}, stringId), m2 = compile({{"a.ms", a}, {"b.ms", b2}}, stringId);
+  TEST_ASSERT(m1.ok() && m2.ok() && m1.classModules.size() == 2 && m2.classModules.size() == 2);
+  if (!m1.ok() || !m2.ok()) return;
+  TEST_ASSERT(m1.classModules[0].name == "A" && m1.classModules[1].name == "B");
+  TEST_ASSERT(m1.classModules[0].data == m2.classModules[0].data);   // A did not change
+  TEST_ASSERT(m1.classModules[1].data != m2.classModules[1].data);
+  for (const ClassModule &cm : m2.classModules)
+  {
+    BmVmModule vm;
+    const char *why = nullptr;
+    TEST_ASSERT(bmVmModuleOpen(&vm, cm.data.data(), uint32_t(cm.data.size()), &why));
+    TEST_ASSERT(vm.classCount == 1);
+  }
+  // A's module alone runs as A does in the module with both.
+  BmVmModule vm;
+  const char *why = nullptr;
+  TEST_ASSERT(bmVmModuleOpen(&vm, m2.classModules[0].data.data(), uint32_t(m2.classModules[0].data.size()), &why));
+  Game game;
+  BmVmHost host = {&game, hostCall, hostGet, hostSet, hostField, hostWaitOver, hostError};
+  BmVmInstance inst;
+  bmVmInstanceInit(&vm, &inst, 0);
+  bmVmEvent(&vm, &host, &inst, BM_SCRIPT_EVENT_spawn);
+  TEST_ASSERT(inst.fields[0] == 370000 && game.errors.empty());
+  // B's module: its call to h() goes to its own function 0.
+  TEST_ASSERT(bmVmModuleOpen(&vm, m2.classModules[1].data.data(), uint32_t(m2.classModules[1].data.size()), &why));
+  bmVmInstanceInit(&vm, &inst, 0);
+  bmVmEvent(&vm, &host, &inst, BM_SCRIPT_EVENT_tick);
+  TEST_ASSERT(inst.fields[0] == 654322 && game.errors.empty());
+}
+
+// Attachment classes: their events (one with a parameter), what they may not call, and the
+// class kind in the module.
+static void testAttachmentClasses()
+{
+  Run r(R"(class Boost extends Attachment;
+var int Presses;
+var int Ticks;
+event attached() { Presses = 100; }
+event press(name button) { if button == #Jump { Presses += 1; } }
+event tick() { Ticks += 1; }
+)");
+  TEST_ASSERT(r.ok && r.module.classes[0].kind == BM_SCRIPT_KIND_ATTACHMENT && bmVmClassKind(&r.vm, 0) == BM_SCRIPT_KIND_ATTACHMENT);
+  bmVmEvent(&r.vm, &r.host, &r.inst, BM_SCRIPT_EVENT_attached);
+  bmVmEventWith(&r.vm, &r.host, &r.inst, BM_SCRIPT_EVENT_press, stringId("Jump"));
+  bmVmEventWith(&r.vm, &r.host, &r.inst, BM_SCRIPT_EVENT_press, stringId("Attack"));
+  bmVmEvent(&r.vm, &r.host, &r.inst, BM_SCRIPT_EVENT_tick);
+  TEST_ASSERT(r.inst.fields[0] == 101 && r.inst.fields[1] == 1 && r.game.errors.empty());
+  const std::string head = "class A extends Attachment;\n";
+  TEST_ASSERT(firstError(head + "event touch() { }").find("does not get the event 'touch'") != std::string::npos);
+  TEST_ASSERT(firstError("class T extends Actor;\nevent jumped() { }").find("does not get the event 'jumped'") != std::string::npos);
+  TEST_ASSERT(firstError(head + "event press() { }").find("takes one name") != std::string::npos);
+  TEST_ASSERT(firstError(head + "event tick() { hide(); }").find("cannot use it") != std::string::npos);
+  TEST_ASSERT(firstError(head + "event tick() { log(home_x); }").find("has none") != std::string::npos);
+  TEST_ASSERT(firstError(head + "event tick() { x = 1.0; }").find("cannot change it") != std::string::npos);
+  TEST_ASSERT(firstError("class T extends Player;\n").find("extend Actor, Attachment or Screen") != std::string::npos);
+  TEST_ASSERT(firstError(head + "event tick() { if attach(1, #HighJump) { detach(1); impulse(0, -1.5); } }").empty());
+}
+
 static void testEndlessLoopIsStopped()
 {
   Run r("class T extends Actor;\nevent tick() {\n  loop {\n    x = x + 1.0;\n  }\n}\n");
@@ -415,7 +641,42 @@ defaultproperties { start_state = S; }
     if (round % 16 == 0) data.resize(data.size() - (rnd() % 24) - 1);  // cut short
     BmVmModule vm;
     const char *why = nullptr;
-    if (!bmVmModuleOpen(&vm, data.data(), uint32_t(data.size()), &why))
+    bool whole = bmVmModuleOpen(&vm, data.data(), uint32_t(data.size()), &why);
+    // Opened without verifying, then verified a little at a time (the game's spare time):
+    // the same answer in the end.
+    BmVmModule lazy;
+    if (bmVmModuleOpenLazy(&lazy, data.data(), uint32_t(data.size()), &why))
+    {
+      bool ok = true;
+      for (int k = 0; k < 10000 && ok && lazy.verified == 0; k++)
+      {
+        uint32_t words = 1 + rnd() % 64;
+        ok = bmVmModuleVerifySome(&lazy, &words, &why);
+      }
+      if (lazy.verified == 0) ok = bmVmModuleVerify(&lazy, &why);   // a function longer than the budgets
+      TEST_ASSERT(ok == whole && lazy.verified == (whole ? 1 : 2));
+      if (!whole && round % 8 == 0)
+      {
+        // A refused module opened lazily runs nothing (it is verified on first use).
+        BmVmModule again;
+        TEST_ASSERT(bmVmModuleOpenLazy(&again, data.data(), uint32_t(data.size()), &why));
+        Game game;
+        BmVmHost host = {&game, hostCall, hostGet, hostSet, hostField, hostWaitOver, hostError};
+        for (uint16_t cls = 0; cls < again.classCount; cls++)
+        {
+          BmVmInstance inst;
+          bmVmInstanceInit(&again, &inst, cls);
+          for (int frame = 0; frame < 4; frame++)
+          {
+            bmVmEvent(&again, &host, &inst, BmScriptEvent(frame % BM_SCRIPT_EVENT_COUNT));
+            bmVmStep(&again, &host, &inst);
+          }
+        }
+        TEST_ASSERT(again.verified == 2 || again.classCount == 0);
+      }
+    }
+    else TEST_ASSERT(!whole);
+    if (!whole)
     {
       refused++;
       continue;
@@ -438,19 +699,24 @@ defaultproperties { start_state = S; }
   TEST_ASSERT(refused > 100 && accepted > 100);
 }
 
-// The loader's checks, on a module image made by hand for the GBA's machine.
+// The loader's checks, on an image made by hand for the GBA's machine.
 static void testNativeLoaderChecks()
 {
   auto put32 = [](std::vector<uint8_t> &b, uint32_t v) { for (int k = 0; k < 4; k++) b.push_back(uint8_t(v >> (k * 8))); };
-  // Image: header (magic, version 1, 2 functions, crc), two entries, 8 bytes of "code".
+  // Image: header (magic, version, 1 module, 0), the module's address (16); the module: header
+  // (magic, version, 2 functions, crc), two entries; then "code" and an address inside.
   std::vector<uint8_t> image;
+  put32(image, BM_NATIVE_MAGIC);
+  put32(image, BM_NATIVE_VERSION | (1u << 16));
+  put32(image, 0);
+  put32(image, 16);          // 12: the module at offset 16
   put32(image, BM_NATIVE_MAGIC);
   put32(image, BM_NATIVE_VERSION | (2u << 16));
   put32(image, 0xC0FFEE);
-  put32(image, 20);          // entry 0: the code at offset 20
-  put32(image, 0);           // entry 1: none
-  put32(image, 0xE12FFF1E);  // bx lr
-  put32(image, 12);          // an address inside the image
+  put32(image, 36);          // 28: entry 0, the code at offset 36
+  put32(image, 0);           // 32: entry 1, none
+  put32(image, 0xE12FFF1E);  // 36: bx lr
+  put32(image, 12);          // 40: an address inside the image
   auto chunk = [&](const std::vector<uint8_t> &img, std::vector<uint32_t> relocs, uint32_t target = BM_NATIVE_TARGET_ARMV4T) {
     std::vector<uint8_t> c;
     put32(c, BM_NATIVE_MAGIC);
@@ -463,30 +729,43 @@ static void testNativeLoaderChecks()
   };
   uint32_t slot[16] = {};
   const char *why = nullptr;
-  auto load = [&](const std::vector<uint8_t> &c, uint32_t crc = 0xC0FFEE, uint32_t slotSize = sizeof(slot)) {
+  auto load = [&](const std::vector<uint8_t> &c, uint32_t slotSize = sizeof(slot)) {
     why = nullptr;
-    return bmVmNativeRelocate(c.data(), uint32_t(c.size()), slot, slotSize, crc, BM_NATIVE_TARGET_ARMV4T, 0x03000100, &why);
+    return bmVmNativeRelocate(c.data(), uint32_t(c.size()), slot, slotSize, BM_NATIVE_TARGET_ARMV4T, 0x03000100, &why);
   };
-  TEST_ASSERT(load(chunk(image, {12, 24})));
-  TEST_ASSERT(slot[3] == 0x03000100 + 20 && slot[6] == 0x03000100 + 12 && slot[4] == 0 && slot[5] == 0xE12FFF1E);
-  TEST_ASSERT(!load(chunk(image, {12, 24}), 0xBAD) && std::string(why).find("other scripts") != std::string::npos);
-  TEST_ASSERT(!load(chunk(image, {12, 24}), 0xC0FFEE, 16) && std::string(why).find("too big") != std::string::npos);
-  TEST_ASSERT(!load(chunk(image, {12, 24}, BM_NATIVE_TARGET_NONE)) && std::string(why).find("another machine") != std::string::npos);
-  TEST_ASSERT(!load(chunk(image, {12, 28})) && std::string(why).find("relocation outside") != std::string::npos);
-  TEST_ASSERT(!load(chunk(image, {12, 22})));                  // not on a word
-  TEST_ASSERT(!load(chunk(image, {24})) && std::string(why).find("entry outside") != std::string::npos);   // the entry is not relocated
+  const std::vector<uint32_t> relocs = {12, 28, 40};
+  TEST_ASSERT(load(chunk(image, relocs)));
+  TEST_ASSERT(slot[3] == 0x03000100 + 16 && slot[7] == 0x03000100 + 36 && slot[10] == 0x03000100 + 12 && slot[8] == 0 && slot[9] == 0xE12FFF1E);
+  TEST_ASSERT(!load(chunk(image, relocs), 16) && std::string(why).find("too big") != std::string::npos);
+  TEST_ASSERT(!load(chunk(image, relocs, BM_NATIVE_TARGET_NONE)) && std::string(why).find("another machine") != std::string::npos);
+  TEST_ASSERT(!load(chunk(image, {12, 28, 44})) && std::string(why).find("relocation outside") != std::string::npos);
+  TEST_ASSERT(!load(chunk(image, {12, 28, 42})));                // not on a word
+  TEST_ASSERT(!load(chunk(image, {12, 40})) && std::string(why).find("entry outside") != std::string::npos);   // the entry is not relocated
+  TEST_ASSERT(!load(chunk(image, {28, 40})) && std::string(why).find("bad module") != std::string::npos);      // nor the module's address
   std::vector<uint8_t> wild = image;
-  wild[12] = 4;                                                // entry 0 points into the header
-  TEST_ASSERT(!load(chunk(wild, {12, 24})));
+  wild[28] = 4;                                                  // entry 0 points into the image's header
+  TEST_ASSERT(!load(chunk(wild, relocs)));
   wild = image;
-  wild[24] = 200;                                              // an address beyond the image
-  TEST_ASSERT(!load(chunk(wild, {12, 24})) && std::string(why).find("to outside") != std::string::npos);
-  std::vector<uint8_t> cut = chunk(image, {12, 24});
+  wild[12] = 200;                                                // the module beyond the image
+  TEST_ASSERT(!load(chunk(wild, relocs)));
+  wild = image;
+  wild[40] = 200;                                                // an address beyond the image
+  TEST_ASSERT(!load(chunk(wild, relocs)) && std::string(why).find("to outside") != std::string::npos);
+  wild = image;
+  wild[20] = 3;                                                  // the module's version
+  TEST_ASSERT(!load(chunk(wild, relocs)) && std::string(why).find("bad module") != std::string::npos);
+  std::vector<uint8_t> cut = chunk(image, relocs);
   cut.resize(cut.size() - 5);
   TEST_ASSERT(!load(cut) && std::string(why).find("cut off") != std::string::npos);
   // On this machine nothing native can be loaded from a pack.
-  std::vector<uint8_t> good = chunk(image, {12, 24});
-  TEST_ASSERT(bmVmNativeLoad(good.data(), uint32_t(good.size()), slot, sizeof(slot), 0xC0FFEE, &why) == nullptr);
+  std::vector<uint8_t> good = chunk(image, relocs);
+  TEST_ASSERT(bmVmNativeLoad(good.data(), uint32_t(good.size()), slot, sizeof(slot), &why) == nullptr);
+  // A module is found by the CRC of the bytecode it was made from.
+  static const BmVmNativeModule a = {{BM_NATIVE_MAGIC, BM_NATIVE_VERSION, 0, 0x1111}, {nullptr}};
+  static const BmVmNativeModule b = {{BM_NATIVE_MAGIC, BM_NATIVE_VERSION, 0, 0x2222}, {nullptr}};
+  struct { BmVmNativeHeader head; const BmVmNativeModule *modules[2]; } two = {{BM_NATIVE_MAGIC, BM_NATIVE_VERSION, 2, 0}, {&a, &b}};
+  const BmVmNativeImage *img = reinterpret_cast<const BmVmNativeImage *>(&two);
+  TEST_ASSERT(bmVmNativeFind(img, 0x2222) == &b && bmVmNativeFind(img, 0x1111) == &a && bmVmNativeFind(img, 0x3333) == nullptr);
   // A native module for other bytecode is not accepted by a module.
   Run r("class T extends Actor;\nevent tick() { log(1); }\n");
   TEST_ASSERT(r.ok);
@@ -549,6 +828,10 @@ int main()
   RUN_TEST(testControlFlow);
   RUN_TEST(testStatesAndLatentFunctions);
   RUN_TEST(testErrors);
+  RUN_TEST(testEnums);
+  RUN_TEST(testStructures);
+  RUN_TEST(testOneModulePerClass);
+  RUN_TEST(testAttachmentClasses);
   RUN_TEST(testEndlessLoopIsStopped);
   RUN_TEST(testCorruptModulesAreSafe);
   RUN_TEST(testNativeLoaderChecks);
@@ -558,6 +841,7 @@ int main()
   RUN_TEST(testArithmetic);
   RUN_TEST(testControlFlow);
   RUN_TEST(testStatesAndLatentFunctions);
+  RUN_TEST(testEnums);
   RUN_TEST(testEndlessLoopIsStopped);
   RUN_TEST(testNativeMatchesInterpreter);
   printf("  %d modules compiled to native code\n", s_nativeModules);

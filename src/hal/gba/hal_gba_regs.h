@@ -27,6 +27,11 @@
 #define GBA_REG_IE        GBA_REG16(0x200)
 #define GBA_REG_IME       GBA_REG16(0x208)
 
+// Emulators' own registers (bmHalScreen): mGBA answers 0x1DEA once 0xC0DE is written to its
+// debug register; no$gba shows its name at 0x04FFFA00. On a GBA both are open bus.
+#define GBA_REG_MGBA_DEBUG GBA_REG16(0xFFF780)
+#define GBA_NOCASH_NAME   (*(volatile uint32_t *)(GBA_IO + 0xFFFA00))
+
 // The BIOS jumps to the address stored here on interrupts.
 #define GBA_BIOS_IRQ_VECTOR (*(void (*volatile *)(void))0x03007FFCu)
 
@@ -35,6 +40,12 @@
 #define GBA_REG_DMA0DAD   GBA_REG32(0x0B4)
 #define GBA_REG_DMA0CNT_L GBA_REG16(0x0B8)
 #define GBA_REG_DMA0CNT_H GBA_REG16(0x0BA)
+
+// DMA channel 3 (the second line table)
+#define GBA_REG_DMA3SAD   GBA_REG32(0x0D4)
+#define GBA_REG_DMA3DAD   GBA_REG32(0x0D8)
+#define GBA_REG_DMA3CNT_L GBA_REG16(0x0DC)
+#define GBA_REG_DMA3CNT_H GBA_REG16(0x0DE)
 
 // DMA channels 1 and 2 feed the sound FIFOs; timer 0 sets the sample rate.
 #define GBA_REG_DMA1SAD   GBA_REG32(0x0BC)
@@ -71,3 +82,5 @@
 #define GBA_SIO_32BIT     (1u << 12)
 #define GBA_SIO_IRQ       (1u << 14)
 #define GBA_IRQ_SERIAL    (1u << 7)
+#define GBA_IRQ_HBLANK    (1u << 1)
+#define GBA_DISPSTAT_HBLANK_IRQ (1u << 4)

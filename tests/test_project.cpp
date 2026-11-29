@@ -7,6 +7,11 @@
 #include "project_file.h"
 #include "tmx.h"
 
+extern "C" {
+#include "pack.h"
+#include "script_api.h"
+}
+
 #include "test.h"
 
 #include <algorithm>
@@ -172,6 +177,66 @@ static void testColourOverride()
   TEST_ASSERT(cookedPalette("gba", nullptr) == before);
 }
 
+// The colour correction the cooker bakes (pack-format.md §3.3): by default the AGB-001's,
+// none when asked.
+static void testColourCorrectionChunk()
+{
+  std::vector<uint8_t> c = colorCorrectionChunk(CookOptions::ColorCorrection::Agb001);
+  TEST_ASSERT(c.size() == 54 && c[0] == 1 && c[1] == 1);
+  auto at = [&](int i) { return int16_t(c[4 + i * 2] | c[5 + i * 2] << 8); };
+  TEST_ASSERT(at(0) > 4096 && at(4) > 4096 && at(8) > 4096 && at(1) < 0);   // the inverse of the screen's mixing
+  TEST_ASSERT(c[22] == 0 && c[23] == 7 && c[53] == 31);                     // the curve
+  TEST_ASSERT(colorCorrectionChunk(CookOptions::ColorCorrection::None).empty());
+  CookOptions options;
+  TEST_ASSERT(options.colorCorrection == CookOptions::ColorCorrection::Agb001);
+}
+
+// A pack has any number of classes (the runtime opens the modules it uses: actors.c), the
+// cooker writes their directory (CLSD, pack-format.md): each one's name's hash, kind, module.
+static void testManyClassesCook()
+{
+  setUp();
+  CookOptions options;
+  options.profile = *profileByName("gba");
+  const int n = 60;
+  for (int i = 0; i < n; i++)
+  {
+    char name[64];
+    snprintf(name, sizeof(name), "%s/test_room/many_%02d.ms", s_work.c_str(), i);
+    FILE *f = fopen(name, "w");
+    TEST_ASSERT(f != nullptr);
+    if (f == nullptr) return;
+    fprintf(f, "class Many%02d extends %s;\nvar int V;\nevent tick() { V += %d; }\n", i, i % 7 == 3 ? "Attachment" : "Actor", i);
+    fclose(f);
+    options.scripts.push_back(name);
+  }
+  std::vector<tmx::Map> maps{tmx::load(s_work + "/test_room/room.tmx")};
+  Report report;
+  std::vector<uint8_t> pack = cook(maps, options, report);
+  if (pack.empty()) printf("%s", report.text().c_str());
+  TEST_ASSERT(!pack.empty());
+  BmPack pk;
+  TEST_ASSERT(bmPackOpen(&pk, pack.data(), uint32_t(pack.size()), true) == BM_PACK_OK);
+  int32_t chunk = bmPackFindChunk(&pk, BM_CHUNK_CLSD, 0);
+  uint32_t size = 0;
+  const uint8_t *d = chunk >= 0 ? bmPackChunkData(&pk, uint32_t(chunk), &size) : nullptr;
+  TEST_ASSERT(d != nullptr && size == 4u + n * 8u && (d[0] | d[1] << 8) == n);
+  if (d == nullptr || size != 4u + n * 8u) return;
+  int modules = 0;
+  for (int32_t c = bmPackFindChunk(&pk, BM_CHUNK_MODB, 0); c >= 0; c = bmPackFindChunk(&pk, BM_CHUNK_MODB, uint32_t(c) + 1)) modules++;
+  TEST_ASSERT(modules == n);
+  for (int i = 0; i < n; i++)
+  {
+    char name[16];
+    snprintf(name, sizeof(name), "Many%02d", i);
+    uint32_t h = 2166136261u;
+    for (const char *p = name; *p; p++) h = (h ^ uint8_t(*p)) * 16777619u;
+    const uint8_t *e = d + 4 + i * 8;
+    TEST_ASSERT(uint32_t(e[0] | e[1] << 8 | e[2] << 16 | uint32_t(e[3]) << 24) == h);   // (in the order of the file names)
+    TEST_ASSERT(e[4] == (i % 7 == 3 ? BM_SCRIPT_KIND_ATTACHMENT : BM_SCRIPT_KIND_ACTOR) && e[5] == 0 && (e[6] | e[7] << 8) == i);
+  }
+}
+
 int main(int argc, char **argv)
 {
   if (argc < 3)
@@ -186,6 +251,8 @@ int main(int argc, char **argv)
   RUN_TEST(testNewRoomCooks);
   RUN_TEST(testImportAndDelete);
   RUN_TEST(testColourOverride);
+  RUN_TEST(testColourCorrectionChunk);
+  RUN_TEST(testManyClassesCook);
   fs::remove_all(s_work);
   return TEST_RESULT();
 }

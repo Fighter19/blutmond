@@ -1,6 +1,81 @@
 # Plan: layered sprites and variants
 
-Status: plan, nothing built. Milestone M18 in [../PLAN.md](../PLAN.md).
+Status: steps 1 to 7 built (the first version of each; what differs is said per step). Palettes: `palette` (a second image or `swap`s) in the sprite file,
+a palette table in `SPRT` version 3 ([../spec/sprite-format.md](../spec/sprite-format.md)), the
+room object's property `palette`, `set_palette` and `flash` in scripts. Sheets: a sheet's
+data opened when it is asked for (22 at once, a pack has any number), sprite memory and banks given out room by room per (sheet, palette)
+pair, the player's sheet staying ([../spec/runtime-core.md](../spec/runtime-core.md) §9); the
+cooker's report says per room what it loads (`sprite-memory`). The test level's Gatehouse has a
+bat and a red Fast Bat, one sheet in two banks. Where it differs from sections 2 and 3: banks 0
+to 12 are given out (13 is the flash, as before; the UI uses a background bank), bank 0 is the
+player's; nothing is freed inside a room, only when a room is entered; colour rules (`ramp`,
+`tint`), `tint` and `fade` and streamed animations are not built; a sheet that does not fit is
+not drawn (and counted) rather than drawn as the placeholder.
+
+Step 3 built: points in frames (`SPRT` version 4), figures (`.bmfigure`, `FIGR`) with layers in
+`own` and `sync` mode, `behind` and a point's order, the pose and drawing order
+([../spec/sprite-format.md](../spec/sprite-format.md) "Figures", runtime-core.md §9). The
+player is the figure `player`: legs and torso split from the whole drawing by
+`tools/split_sprite.py`, pixel for pixel the old sprite in every pose. Where it differs: only
+the player is a figure yet (objects keep one sprite; 2 layers for them come with step 5); a
+missing point falls back to the sprite's (the cooker fills it in), not to an animation's; each
+of the player's sheets takes a bank of its own (the legs and torso of the test level: banks 0
+and 1), so 11 are left for rooms; boxes come from the root layer only; the angle of a point is
+read but nothing uses it yet; the figure's state is the `own` layers' animation states (6
+bytes each), sheets and palettes are fixed by the figure file.
+
+Step 4 built: direction sets (`directions`, `from`, `to` on an animation; nine aiming frames of
+the test level's player with a `hand` point each), `aim` layers, and for the player's
+attachments `sin`, `cos`, `angle_to_point`, `layer_aim`, `layer_turn` (the engine turns a
+layer toward an angle: `layer_track` toward a target waits for handles, step 6),
+`layer_angle`, `layer_play`, `layer_show`, `layer_hide`, `layer_palette`,
+`layer_point_x/y/angle`, `spawn_at_point` (the new object's `angle`, an actor variable) and
+`fly_angle` (runtime-core.md §7, §9). Where it differs: angles in scripts are world angles (0
+to the right), not angles from forward; any layer whose animation is a direction set is
+aimed, so `layer_play(#torso, #aim)` makes the torso aim without an `aim` mode; phases
+(`aim_cast`) are a second direction set the script plays; `angle_to(target)` waits for
+handles. A layer's state is 13 bytes of snapshot.
+
+Step 5 built: a room object with `kind` and no class ([../spec/room-format.md](../spec/room-format.md)
+§5): the record's first `attach` field is its class, `look`, `palette`, `extra` and `extra_at`
+how it looks, and the class's first `record<S>` variable starts as the record. The test level's
+Guard Room has an Iron Bat: `kind = IronBat`, a Fast Bat in red with an armour sheet (two
+frames) drawn over its body at the bat's point `body`, and 12 health; no class, no new body
+sheet. Equipment that shows: an armour's `look_palette` recolours the player's layers (the
+chain mail: the coat in steel). Where it differs: the fields are found by name in any table
+(no `EnemyKind` structure the engine knows; the test level adds them to `Enemy`); an object
+has one extra layer, not a figure of its own (objects as figures, with `figure look`, are left
+for later); a weapon layer filled by the equipped weapon is not built (the test level's
+weapons are drawn into the player's frames); the Data tab does nothing new (a kind is a record
+like any other, made there by copying a row).
+
+Step 6 built: optional handles in Mondskript (`Actor?`, `null`, `if a := h { } else { }`;
+[../spec/mondskript.md](../spec/mondskript.md) §11 "Handles"), handles with serials at run
+time, `nearest_enemy`, `distance_to`, `angle_to`, `owner_face`, `layer_track`, `marker_show`
+and `marker_hide`, `self` (runtime-core.md §7). The test pack's `LockOn` (Select locks on and
+lets go, B shoots a `Spark` from the hand) and `Circler` (a bat flying a circle round the
+player): the torso goes through all nine directions on both facings while the legs stand or
+run, a snapshot taken mid-turn goes on byte for byte, a shot from the hand strikes the bat, and
+the lock ends when the bat is gone. Where it differs: handles are of `Actor` only, not of a
+class (`Bat?`); `t.alive()` is the check itself; the lock and the bolt are in the test pack,
+not in the test level's spells (whose casts stay at the player's anchor), and there is no lock
+button of its own (Select, the second quick slot's, here); the marker is a sprite named by the
+script, drawn at the target's middle, not at a point `centre`.
+
+Step 7 built: in the Animation tab a sprite's **points** are listed per frame (name, place,
+angle, in front or behind), added, deleted, copied to every frame of the animation shown, and
+dragged in the preview, where every point is drawn as a crosshair with a line along its angle.
+An animation can be made a **direction set** (from, to); its steps list their angles, and the
+**dial** (a slider, 0 to 255) shows the step nearest to its angle, with a line along it to
+compare with the hand's. A `.bmfigure` opened in the tab (from the Project panel or the sprite
+chooser, which lists figures too) shows the **figure view**: its layers composed as the
+runtime poses them (sync by animation name and step, aiming layers at the dial, points,
+`behind`), playing the root's animations, the layer list, and the **budget** of the pose
+(hardware sprites, the worst line) and the figure (tiles, banks). Where it differs: the
+figure's layers are not edited in the tab (the `.bmfigure` is a text file; open its sprites to
+edit them); the palettes of a sprite are not shown side by side (the Graphics tab's palette
+view shows a sheet's); there is no "drag a target around" mode (the dial stands in for it);
+the State tab does not list a figure's layers. Milestone M18 in [../PLAN.md](../PLAN.md).
 
 ## Dependencies
 

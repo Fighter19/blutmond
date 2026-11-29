@@ -1,6 +1,35 @@
 # Plan: menus and UI
 
-Status: plan, nothing built. Milestone M13 in [../PLAN.md](../PLAN.md).
+Status: the HUD (health and mana at the top left, shown outside menus) and a notice of an item
+obtained (bottom left, two seconds) are built in the runtime ([../spec/runtime-core.md](../spec/runtime-core.md)
+§11), not yet as widgets of a HUD layout (step 5). Step 1 built: windows (two, the OBJ window, outside) and colour effects (alpha,
+brighten, darken, semi-transparent sprites) in the software PPU, three line-table slots on the
+GBA (DMA 0 and 3, an H-blank interrupt), `bmWindow*`, `bmBlendSet` and `bmVideoSetLineTable`
+in `video.h`; the scene `scene_effects` matches between the PC and mGBA
+([../spec/gba-backend.md](../spec/gba-backend.md) §5 and §7). There is no shader PPU yet (the
+PC game draws the software PPU's picture), so "the shader PPU" of section 2 is still to do
+when there is one. Step 2 built: the font asset (`.bmfont`, `FONT`,
+[../spec/pack-format.md](../spec/pack-format.md) §3.1) and the engine's font, the UI layer
+(`src/ui/ui.h`: background 3, character block 2, screen block 25, palette bank 15; frames,
+labels, numbers, text with placeholders `{0}`-`{7}` wrapped at spaces), and the debug overlay
+in the game (L + R + Select, `--overlay`); the same picture on the PC and in mGBA. Steps 3 and
+4 built in part ([../spec/runtime-core.md](../spec/runtime-core.md) §11,
+[../spec/mondskript.md](../spec/mondskript.md) "Screens"): `Screen` classes on a stack of 4 that
+pause and darken the room, buttons with repeat, `opened()`/`closed()`, the `ui_*` calls; the
+test level's Start menu (status), Equipment (slots, what fits, the change in attack and defence),
+Items (potions) and System (the language). Glyphs are made when drawn (a cache of 224 tiles),
+fonts come in parts by code point, and texts are shown in the language chosen (French and
+German in the test level). Where steps 3 and 4 differ: no layouts as data (`.bmui`, `UISC`) and
+no widgets of their own: a screen draws with calls in its script; lists are loops over records
+in the script, not bound to the inventory by the runtime; no full-screen backdrops; the menus
+are the test project's scripts (they name its structures), not engine assets; the game frame
+counter goes on while a screen is open (the room does not), so recorded input stays one frame
+per frame; menus cost the GBA a frame now and then (interpreted scripts drawing them). Steps
+5 and 6 are open. Where step 2 differs from sections 2 and 3: the font chunk is 1 bit per pixel and the runtime draws the
+shadow (the test level's pack then had to fit the 48 KB a multiboot GBA gave a pushed pack, and
+had less than a kilobyte to spare); the UI keeps its map as one byte per cell for the 20
+visible rows; no canvas, no darkening behind single frames (an open screen darkens the whole room). Milestone M13
+in [../PLAN.md](../PLAN.md).
 
 ## Dependencies
 
@@ -21,7 +50,10 @@ Needed by: [first-items.md](first-items.md) steps 3 and 4, [dialogue.md](dialogu
 ## 1. What this is for
 
 - A **Start menu**: Start pauses the game and opens a menu with the player's status and the
-  entries Equipment, Items, Spells, System (save data, options).
+  entries Equipment, Items, Spells, System (save data, options); in the game's own pack also
+  Debug (its last row): states to start from, each a fresh game as a character at a point of
+  its story (`load_state`, records of `DebugState`: the hero's first room; Mitsuki's prologue,
+  the park after the bench, the snowman, the frozen pond).
 - An **Equipment menu**: slots on one side, what fits the chosen slot on the other, the
   change in stats before it is confirmed.
 - The pieces those are made of, so a game builds its own: title screen, shop, dialogue box,

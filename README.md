@@ -6,8 +6,9 @@ The research notes and the plan are in [docs/PLAN.md](docs/PLAN.md), the specifi
 
 ## Documentation
 
-- [docs/USAGE.md](docs/USAGE.md): building, the editor, a real GBA over the Xboo cable, the
-  sync between GBA and PC, what to do when something does not work.
+- [docs/USAGE.md](docs/USAGE.md): building, the editor, exporting a `.gba` file, a real GBA
+  over the Xboo cable, the sync between GBA and PC, the browser build, what to do when
+  something does not work.
 - [docs/HARDWARE.md](docs/HARDWARE.md): what the first runs on a real GBA showed that the
   emulator had not, and what the sync needed.
 - [docs/PLAN.md](docs/PLAN.md): the plan and the state of each milestone.
@@ -20,7 +21,7 @@ The research notes and the plan are in [docs/PLAN.md](docs/PLAN.md), the specifi
 | `src/core/` | platform-independent core: devices and memory heaps, pools, types |
 | `src/graphics/` | graphics API: video (modes, backgrounds, palettes, tiles, maps, sprites, line tables), backdrop, tilemaps |
 | `src/pack/` | packs: reader (ROM/RAM, in place), writer for tools, CRC-32 |
-| `src/world/` | rooms from packs (graphics layers, map streaming), collision, platformer physics, sprites and animations, the game loop for the engine classes (player, camera, kill zones, doors, save points), scripted objects, the state schema and save states |
+| `src/world/` | rooms from packs (graphics layers, map streaming), collision, platformer physics, sprites and animations, the game loop for the engine classes (player, camera, kill zones, doors, save points), scripted objects, the world map, the state schema and save states |
 | `src/sound/` | the sound engine: sequencer and stereo mixer, the same code on the GBA, the PC and in the editor's preview |
 | `src/script/` | the bytecode interpreter for Mondskript with its verifier, and the table of what scripts can call |
 | `src/link/` | live link: protocol (both sides), the runtime's live reload module, the PC side's pack push |
@@ -31,10 +32,10 @@ The research notes and the plan are in [docs/PLAN.md](docs/PLAN.md), the specifi
 | `src/hal/snes/` | SNES back end, a first one: the video API on the SNES's PPU, the HAL, no sound yet ([docs/spec/snes-backend.md](docs/spec/snes-backend.md)); `apps/game_snes` is its game loop, `tools/build_snes.sh` builds it |
 | `editor/` | the editor (`bmeditor`, on [ose-ui](https://github.com/Fighter19/ose-ui) with SDL3 and GLES 2) |
 | `apps/` | small programs: `backdrop` (smallest), `scene_test` (test scene for the video API), `room_viewer` (shows a cooked room), `game` (the test level, playable; `game_autoplay` plays itself) |
-| `assets/` | `engine/` (Tiled tilesets for collision and materials), `test_room/` (own test room) |
+| `assets/` | `engine/` (Tiled tilesets for collision and materials), `test_room/` (own test room), `mitsuki/` (a playable character rendered in Blender) |
 | `third_party/` | `stb_image.h` (public domain), used by the cooker |
 | `tests/` | host tests |
-| `tools/` | `cooker/` (`bmcook`: rooms, sprites and scripts to packs), `mondskript/` (the script compiler), `gbafix.py` (GBA header), `check_hw_addresses.py`, `bm_mgba_run.c` (runs images in mGBA, takes screenshots and PPU snapshots), `bm_mgba_pair.c` (two images in mGBA joined by a link cable), `bm_ppu_render.c` (renders a snapshot), `compare_images.py`, `bmlink/` (live link to a running game: Xboo cable, the PC game over TCP, or mGBA) |
+| `tools/` | `cooker/` (`bmcook`: rooms, sprites and scripts to packs), `mondskript/` (the script compiler), `gbafix.py` (GBA header), `check_hw_addresses.py`, `bm_mgba_run.c` (runs images in mGBA, takes screenshots and PPU snapshots), `bm_mgba_pair.c` (two images in mGBA joined by a link cable), `bm_ppu_render.c` (renders a snapshot), `compare_images.py`, `bmlink/` (live link to a running game: Xboo cable, the PC game over TCP, or mGBA), `sprite3d/` (sprites rendered by Blender from a 3D model: [docs/plans/3d-sprites.md](docs/plans/3d-sprites.md)) |
 
 Hardware addresses may only appear in `src/hal/gba/`; a test checks this.
 
@@ -76,7 +77,7 @@ ctest --test-dir build --output-on-failure
 
 Playing on the PC: `build/game` opens a window with the test level (or `build/game level.bmpk`).
 Arrows move, X or Space jumps (A), Z is B, A and S are L and R, Enter is Start, Backspace is
-Select, F11 toggles fullscreen and Esc quits; gamepads work too. The save game is kept in
+Select, F11 toggles fullscreen and Esc quits (not in the browser, where it leaves fullscreen); gamepads work too. The save game is kept in
 `~/.local/share/blutmond/save.bin`. The window also listens for the live link on
 127.0.0.1:7414 (`--listen N`, `--no-listen`). With `--frames N`, `--trace` or an output picture
 the game runs headless as before (`--headless` forces it).
@@ -88,6 +89,10 @@ build/bmeditor                       # assets/test.bmproj
 build/bmeditor game.bmproj
 build/bmeditor room.tmx room2.tmx    # a project that is not saved yet
 ```
+
+**Export** (Ctrl+E) writes the whole game as one `.gba` file for an emulator or a flash
+cartridge; `build/bmexport` does the same on the command line. The editor and the game also run
+in the browser; see [docs/USAGE.md](docs/USAGE.md) sections 3 and 10.
 
 The editor has three themes: classic, light and dark. Choose one in the View menu (it is kept
 for the next start) or with `--theme classic|light|dark`.
@@ -112,7 +117,11 @@ changes, so it can run next to Tiled.
   New sprite makes one from an image of the project; the sheet shows its frames (Slice cuts it
   by a grid), with rectangle, anchor and hitbox per frame; animations are lists of steps (a
   frame shown for a number of game frames). The preview plays from the cooked sprite and shows
-  the hardware sprite pieces and what the sprite costs. Edits are saved to the `.bmsprite`
+  the hardware sprite pieces and what the sprite costs. Boxes (hurt, hit, guard): the list
+  shows the frame's own and those it gets from the sprite; Scope moves one between the frame
+  and the whole sprite. In the preview a click selects a box, a drag inside moves it, a drag at
+  an edge or corner resizes it, a drag where there is none draws a new one (pressing in the
+  preview stops the animation at the frame being edited). Edits are saved to the `.bmsprite`
   file and, with Live on, pushed into the running game.
 - **Script** (centre tab): the project's Mondskript files
   ([docs/spec/mondskript.md](docs/spec/mondskript.md)) in a code editor. All scripts are
@@ -128,7 +137,14 @@ changes, so it can run next to Tiled.
   toolbar sets tempo, length, loop and echo. Play previews through the engine's own mixer, so
   it is what the device plays. "What it costs" shows voices, an estimate of the GBA's processor
   time and the size. Edits are saved and, with Live on, pushed into the running game. A room's
-  `music` property names its song; effects called `jump` and `hurt` play by themselves, others
+  `music` property names its song (`none` fades the music away); an instrument's `layer` (a group
+  with a range of intensities) makes dynamic music that scripts change with `music_intensity`:
+  layers added one on another (the moon bat's song grows in four as the fight does) or modes
+  of a song that give way to each other (the rural street's night_escape: calm, escape and pursuit, following how near danger is), fading
+  over the song's `fade`. The track list shows each track's layer and whether it is heard
+  at the intensity chosen to preview; Mute and Solo pick tracks to hear, Fade fades the song
+  out as a room's `none` does, and Speak plays a text as a dialogue voice would (a sound
+  effect per letter). Effects called `jump` and `hurt` play by themselves, others
   from scripts with `play_sound(#name)`.
 - **Graphics** (centre tab): what is loaded in video memory and how much of the hardware it
   takes: all 96 KB of VRAM as tiles with the maps of each background, overlaps in red and data
@@ -136,11 +152,26 @@ changes, so it can run next to Tiled.
   budget bars for background VRAM, screen blocks, sprite VRAM, OAM, palette banks and line
   tables. It shows the editor's preview, or the running game: Capture (F8) reads the video
   state over the live link (PC or GBA), Follow repeats that every second.
+- **Data** (centre tab): the records (items, enemies, speakers and lines of dialogue), a table
+  at a time, as a list and a form; every change is saved to the `.bmdata` file and cooked at
+  once. A preview shows a record's sprite, for a line of dialogue the speaker's portrait, name
+  and words. Right click a record for new, duplicate and delete.
+- **World** (centre tab): the world map ([docs/spec/world-format.md](docs/spec/world-format.md)),
+  the project's rooms on a grid of screens as the game's map shows them, with walls and doors.
+  Drag a room to place it; rooms without a place follow their doors. Hide a room from the map,
+  fix the places, set the cell size and the HUD's small map. The game shows the map in a corner
+  of the HUD and on a Map page of the Start menu (`ui_map` in a screen script), with the cells
+  the player has explored (kept in the save game).
+- **Right click** opens a context menu: on the Project panel's entries (where to edit them),
+  on an object in the Room view (its script, the records and dialogue lines it uses) and on a
+  record.
 
 **Run** (F6) cooks all rooms into one pack and plays it on the target chosen next to the button:
 
 - **PC**: starts the game in its own window; Run again restarts it with the new pack.
-- **GBA (Xboo)**: multiboots the runtime if none answers on the cable, then pushes the pack.
+- **GBA (Xboo)**: multiboots the runtime if none answers on the cable (`game_runtime_mb.gba`,
+  the runtime without a level), then pushes the pack; the GBA shows a loading box with the
+  progress meanwhile.
   This needs the multiboot image: configure with `-DBM_GBA_BUILD_DIR=...`, or set `gba-image`.
 
 With **Live** on, every cook while a target runs (a saved room, F5) is pushed in as a hot

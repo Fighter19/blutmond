@@ -75,7 +75,8 @@ def main():
     line = int(line)
 
     # Where the module is loaded, and where the script line is inside it.
-    slot = int(re.search(r"^([0-9a-f]+) \w bm_native_slot$", tool("nm", image_elf), re.M).group(1), 16)
+    found = re.search(r"^([0-9a-f]+) ([0-9a-f]+) \w bm_native_slot$", tool("nm", "-S", image_elf), re.M)
+    slot, slot_size = int(found.group(1), 16), int(found.group(2), 16)
     offsets = [int(m.group(1), 16) for m in re.finditer(r"^%s\s+%d\s+0x([0-9a-f]+)" % (re.escape(script.split("/")[-1]), line),
                                                          tool("readelf", "--debug-dump=decodedline", scripts_elf), re.M)]
     expect("the script line is in the module's debug information", offsets)
@@ -87,8 +88,9 @@ def main():
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     stats = image_elf + ":bm_game_stats"
-    # Play into the second room (where the bat is), debug, then play on to the end.
-    link = subprocess.Popen([bmlink, "--mgba", image, "run", "760", "hello", "gdb", str(port), "run", "700",
+    # Play into the second room (where the bat is, still asleep: the autopilot walks up to it and
+    # wakes it some 90 frames after coming in), debug, then play on to the end.
+    link = subprocess.Popen([bmlink, "--mgba", image, "run", "640", "hello", "gdb", str(port), "run", "820",
                              "check", stats + "+8=0", "check", stats + "+12=1", "check", stats + "+56=0", "check", stats + "+24"])
     try:
         gdb = Gdb(port)
@@ -122,7 +124,7 @@ def main():
             seen.append(regs[15])
         expect("the steps passed a call into the runtime", calls >= 1)
         print("     steps went to", " ".join("%08x" % a for a in seen))
-        expect("the steps moved on inside the module", len(set(seen)) == len(seen) and all(slot <= a < slot + 0x2000 for a in seen))
+        expect("the steps moved on inside the module", len(set(seen)) == len(seen) and all(slot <= a < slot + slot_size for a in seen))
         expect("the stack pointer is the program's own", abs(regs[13] - first[13]) < 256)
 
         # Registers and memory can be changed. The unused end of the module's slot is free

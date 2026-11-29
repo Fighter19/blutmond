@@ -29,11 +29,18 @@
 //   reset                 pull the reset wire (with --reset xboo)
 //   hello                 what the runtime runs and has
 //   ping [count]          round trips, prints the rate
-//   push <pack> [hot|restart[:room]]   send what changed and apply it (default hot)
+//   push <pack> [hot|module|restart[:room]]   send what changed and apply it (default hot; module:
+//                                     scripted objects whose class did not change keep running)
 //   state-get <file> [save|link|snapshot]
 //   state-put <file>      load a state (reload mode "state")
+//   serve <pack> [count [polls]]   answer the game when it asks for a room its pack left out (a
+//                         door into it on a multiboot GBA): the pack fitted around that room,
+//                         pushed hot (the game goes on through the door). Until Ctrl-C, or
+//                         `count` answers, or `polls` questions (a question every 100 ms; mGBA:
+//                         every 6 frames)
 //   run <frames>          mGBA: let the game run
 //   check <elf>:<sym>[+off][=|<=]<value>   mGBA: read the program's memory
+//   poke <elf>:<sym>[+off]=<value>   mGBA: write a byte of the program's memory
 //   screenshot <file.ppm> mGBA
 //   ppu-snapshot <file.bmps>   the video state (VRAM, palettes, OAM, registers) as a PPU
 //                         snapshot, for the editor's graphics view and bm_ppu_render
@@ -445,7 +452,7 @@ int main(int argc, char **argv)
   m.adaptive = adaptive;
   m.minDelay = 0;
   bmLinkMasterSetDelay(&m, delay);
-  BmLiveRemote remote;
+  static BmLiveRemote remote;
   bool haveRemote = false;
   uint32_t transferId = (uint32_t)time(NULL);
   int failed = 0;
@@ -459,9 +466,10 @@ int main(int argc, char **argv)
       if (!bmLiveMasterHello(&m, &remote)) { failed = 1; break; }
       haveRemote = true;
       const BmLiveHello *h = &remote.hello;
-      printf("runtime %u, protocol %u, ABI %u.%u, profile %.4s, pack %u bytes (crc %08X, %u chunks), content buffers %u bytes\n",
+      printf("runtime %u, protocol %u, ABI %u.%u, profile %.4s, pack %u bytes (crc %08X, %u chunks), room for a pack %u bytes beside it, %u over it\n",
              h->runtimeVersion, h->protocolVersion, h->abiMajor, h->abiMinor, (const char *)&h->profile,
-             (unsigned)h->activeSize, (unsigned)h->activeCrc, (unsigned)h->chunkCount, (unsigned)h->contentCapacity);
+             (unsigned)h->activeSize, (unsigned)h->activeCrc, (unsigned)h->chunkCount, (unsigned)h->contentCapacity,
+             (unsigned)h->poolCapacity);
     }
     else if (strcmp(cmd, "ping") == 0)
     {
@@ -487,6 +495,7 @@ int main(int argc, char **argv)
       BmLiveMode mode = BM_LIVE_HOT;
       const char *room = NULL;
       if (i + 1 < argc && strcmp(argv[i + 1], "hot") == 0) i++;
+      else if (i + 1 < argc && strcmp(argv[i + 1], "module") == 0) { mode = BM_LIVE_MODULE; i++; }
       else if (i + 1 < argc && strncmp(argv[i + 1], "restart", 7) == 0)
       {
         mode = BM_LIVE_RESTART;
@@ -499,14 +508,14 @@ int main(int argc, char **argv)
       if (!haveRemote && !bmLiveMasterHello(&m, &remote)) { free(pack); failed = 1; break; }
       BmLivePushStats st;
       double t0 = now();
-      bool ok = bmLiveMasterPushPack(&m, pack, size, ++transferId, &remote, &st);
+      bool ok = bmLiveMasterPushPackFor(&m, pack, size, ++transferId, &remote, bmLiveMasterFindRoom(pack, size, room), &st);
       BmLiveStatus status;
       ok = ok && bmLiveMasterApply(&m, transferId, mode, room, &status);
       free(pack);
       if (!ok) { failed = 1; break; }
-      printf("push %s: %u chunks sent (%u bytes), %u already there, %.2f s; %s: %s, frame %u, room %u, player %d,%d\n", a1,
-             (unsigned)st.chunksSent, (unsigned)st.bytesSent, (unsigned)st.chunksResident, now() - t0,
-             mode == BM_LIVE_HOT ? "hot" : "restart", resultName(status.result), (unsigned)status.frame,
+      printf("push %s: %u chunks sent (%u bytes), %u already there, %u left out, %.2f s; %s: %s, frame %u, room %u, player %d,%d\n", a1,
+             (unsigned)st.chunksSent, (unsigned)st.bytesSent, (unsigned)st.chunksResident, (unsigned)st.chunksLeftOut, now() - t0,
+             mode == BM_LIVE_HOT ? "hot" : mode == BM_LIVE_MODULE ? "module" : "restart", resultName(status.result), (unsigned)status.frame,
              (unsigned)status.roomIndex, status.x, status.y);
       if (status.result != BM_LIVE_OK) failed = 1;
       haveRemote = bmLiveMasterHello(&m, &remote);
@@ -518,7 +527,7 @@ int main(int argc, char **argv)
       if (i + 1 < argc && strcmp(argv[i + 1], "save") == 0) { mask = BM_STATE_SAVE; i++; }
       else if (i + 1 < argc && strcmp(argv[i + 1], "link") == 0) { mask = BM_STATE_LINK; i++; }
       else if (i + 1 < argc && strcmp(argv[i + 1], "snapshot") == 0) i++;
-      uint8_t data[BM_LINK_MAX_PAYLOAD];
+      static uint8_t data[BM_LIVE_STATE_CAPACITY];
       uint32_t size;
       if (!bmLiveMasterGetState(&m, mask, data, sizeof(data), &size)) { failed = 1; break; }
       FILE *f = fopen(a1, "wb");
@@ -673,6 +682,57 @@ int main(int argc, char **argv)
 #endif
     }
 #ifdef BM_HAVE_MGBA
+    else if (strcmp(cmd, "serve") == 0 && a1 != NULL)
+    {
+      i++;
+      int count = i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9' ? atoi(argv[++i]) : 0;
+      int polls = i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9' ? atoi(argv[++i]) : 0;
+      uint32_t size;
+      uint8_t *pack = readFile(a1, &size);
+      BmPack opened;
+      if (pack == NULL || bmPackOpen(&opened, pack, size, true) != BM_PACK_OK) { free(pack); failed = 1; break; }
+      printf("serve %s: answering requests for rooms%s\n", a1, count ? "" : " until Ctrl-C");
+      int served = 0;
+      for (int poll = 0; !s_cancel && (count == 0 || served < count) && (polls == 0 || poll < polls); poll++)
+      {
+        if (!bmLiveMasterHello(&m, &remote)) { failed = 1; break; }
+        haveRemote = true;
+        uint32_t want = remote.hello.wantedRoom;
+        if (want != 0)
+        {
+          // The room by its id in our pack (the same strings as the game's), and the pack
+          // fitted around it, pushed hot: the game keeps its state and goes through the door.
+          const char *id = bmPackString(&opened, (uint16_t)(want - 1));
+          int32_t room = id != NULL ? bmLiveMasterFindRoom(pack, size, id) : -1;
+          if (room < 0)
+          {
+            fprintf(stderr, "serve: the game wants a room this pack does not have (%s)\n", id != NULL ? id : "?");
+            failed = 1;
+            break;
+          }
+          BmLivePushStats st;
+          BmLiveStatus status;
+          double t0 = now();
+          bool ok = bmLiveMasterPushPackFor(&m, pack, size, ++transferId, &remote, room, &st) &&
+                    bmLiveMasterApply(&m, transferId, BM_LIVE_HOT, NULL, &status);
+          if (!ok) { failed = 1; break; }
+          printf("serve: room %s: %u chunks sent (%u bytes), %u left out, %.2f s; %s, room %u\n", id, (unsigned)st.chunksSent,
+                 (unsigned)st.bytesSent, (unsigned)st.chunksLeftOut, now() - t0, resultName(status.result), (unsigned)status.roomIndex);
+          if (status.result != BM_LIVE_OK) { failed = 1; break; }
+          served++;
+          continue;
+        }
+        if (mgba != NULL) bmMgbaLinkRunFrames(mgba, 6);
+        else
+        {
+          struct timespec nap = { 0, 100000000 };
+          nanosleep(&nap, NULL);
+        }
+      }
+      free(pack);
+      if (count != 0 && served < count) { fprintf(stderr, "serve: %d of %d requests answered\n", served, count); failed = 1; }
+      if (failed) break;
+    }
     else if (strcmp(cmd, "run") == 0 && a1 != NULL && mgba != NULL)
     {
       bmMgbaLinkRunFrames(mgba, (uint32_t)atoi(argv[++i]));
@@ -680,6 +740,10 @@ int main(int argc, char **argv)
     else if (strcmp(cmd, "check") == 0 && a1 != NULL && mgba != NULL)
     {
       if (!bmMgbaLinkCheck(mgba, argv[++i])) failed = 1;
+    }
+    else if (strcmp(cmd, "poke") == 0 && a1 != NULL && mgba != NULL)
+    {
+      if (!bmMgbaLinkPoke(mgba, argv[++i])) failed = 1;
     }
     else if (strcmp(cmd, "screenshot") == 0 && a1 != NULL && mgba != NULL)
     {

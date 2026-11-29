@@ -16,6 +16,10 @@
 #include "video.h"
 #include "vm.h"
 
+// Room for the benchmark's native code (src/script/native.c).
+uint32_t bm_native_slot[8192 / 4];
+uint32_t bm_native_slot_bytes = sizeof(bm_native_slot);
+
 extern const uint8_t bm_embedded_pack[];
 extern const uint8_t bm_embedded_pack_end[];
 
@@ -78,7 +82,8 @@ int main(void)
     {
       bm_bench.interpreterCycles = measure(&module, &host, &interpreted);
       void *pSlot = bmVmNativeSlot(&slotSize);
-      const BmVmNativeModule *pNative = bmVmNativeLoad(bmPackChunkData(&pack, (uint32_t)nativeChunk, &nativeSize), nativeSize, pSlot, slotSize, entry.hash, &why);
+      const BmVmNativeImage *pImage = bmVmNativeLoad(bmPackChunkData(&pack, (uint32_t)nativeChunk, &nativeSize), nativeSize, pSlot, slotSize, &why);
+      const BmVmNativeModule *pNative = bmVmNativeFind(pImage, entry.hash);
       if (pNative != NULL && bmVmModuleSetNative(&module, pNative))
       {
         bm_bench.nativeCycles = measure(&module, &host, &native);

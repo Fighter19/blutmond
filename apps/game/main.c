@@ -25,31 +25,39 @@
 //   keyboard or gamepad (apps/game/host_window.h); without a pack it plays the test level.
 //   The window keeps the save game in a file and listens for the live link on 127.0.0.1:7414
 //   (bmlink --tcp, the editor's Run button). Options:
-//   --frames N  --autoplay  --trace  --snapshot-at N file  --load file  --headless  --window
+//   --frames N  --autoplay  --overlay  --trace  --snapshot-at N file  --load file  --headless  --window
 //   --scale N  --listen PORT  --no-listen  --save file  --no-save  --sound-check file
 //   --follow  (wait for another device's keys: bmlink mirror)  --until-frame N  --realtime
 //   --random-keys N  (keys change at random every N frames on average)
+//   --room id  (start in that room)  --debug-item  (the Debug Mirror from the start)
 
 #if defined(BM_PLATFORM_HOST) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L   // nanosleep
 #endif
 
 #include "autopilot.h"
-#include "device.h"
+#include "builtin_font.h"
 #include "game.h"
 #include "game_live.h"
 #include "live.h"
 #include "native.h"
+#include "overlay.h"
 #include "hal.h"
 #include "pack.h"
-#include "physical_device.h"
 #ifdef BM_GAME_SEND
 #  include "transfer.h"
 #endif
 #include "video.h"
+#include "ui.h"
+
+#include <string.h>
 
 #ifdef BM_PLATFORM_HOST
 #  include "hal_host.h"
+#  ifdef __EMSCRIPTEN__
+#    include <emscripten.h>
+#    include "web_editor.h"
+#  endif
 #  include "host_link.h"
 #  ifdef BM_GAME_WINDOW
 #    include "host_window.h"
@@ -61,8 +69,14 @@
 #  include <stdlib.h>
 #  include <string.h>
 #else
+#  include "rom_slot.h"
 extern const uint8_t bm_embedded_pack[];
 extern const uint8_t bm_embedded_pack_end[];
+
+// Filled in by the editor's Export when it appends a pack to this image (src/pack/rom_slot.h).
+// Volatile, so that the compiler does not take the empty values for the real ones.
+__attribute__((used, aligned(4), section(".bm_rom_slot"))) const volatile BmRomPackSlot bm_rom_pack_slot = {
+  { 'B', 'M', 'R', 'O', 'M', 'P', 'A', 'C', 'K', 'S', 'L', 'T' }, 0, 0 };
 #endif
 
 #ifndef BM_AUTOPLAY
@@ -72,7 +86,7 @@ extern const uint8_t bm_embedded_pack_end[];
 #  define BM_SNAPSHOT_FRAME 0
 #endif
 
-#define BM_SNAPSHOT_CAPACITY 1024
+#define BM_SNAPSHOT_CAPACITY BM_LIVE_STATE_CAPACITY
 
 /// Snapshot mailboxes, written and read by tools (tools/bm_mgba_run --poke/--dump).
 typedef struct BmStateMailbox
@@ -80,11 +94,30 @@ typedef struct BmStateMailbox
   uint32_t size;
   uint8_t data[BM_SNAPSHOT_CAPACITY];
 } BmStateMailbox;
-BmStateMailbox bm_state_inbox BM_EWRAM_BSS;
-BmStateMailbox bm_state_outbox BM_EWRAM_BSS;
+#if defined(BM_GBA_MULTIBOOT) && !defined(BM_NATIVE_SLOT_BYTES)
+// A multiboot image without native code keeps them in IWRAM (ordinary .bss), which has room to
+// spare; EWRAM holds the program, the embedded pack and the content pool around it.
+#  define BM_MAILBOX_SECTION
+#else
+#  define BM_MAILBOX_SECTION BM_EWRAM_BSS
+#endif
+#ifdef BM_PLATFORM_GBA
+// The game allocates nothing from the engine's memory heaps (src/core: the device API is for
+// other programs): no EWRAM heap, its room goes to the content pool (the linker scripts'
+// __bm_ewram_heap_size, 4 KB unless a program sets it).
+__asm__(".global __bm_ewram_heap_size\n.set __bm_ewram_heap_size, 0");
+#endif
+BmStateMailbox bm_state_inbox BM_MAILBOX_SECTION;
+BmStateMailbox bm_state_outbox BM_MAILBOX_SECTION;
+#if defined(BM_GBA_MULTIBOOT) && !defined(BM_NATIVE_SLOT_BYTES)
+uint8_t bm_live_state_out[BM_LIVE_STATE_CAPACITY];   // live.c's, here in IWRAM too
+uint16_t bm_hal_line_values_irq[2][161];             // hal_gba.c's third line table, too
+#endif
 
 #ifdef BM_PLATFORM_HOST
 static const char *s_loadPath, *s_snapshotPath;
+static const char *s_startRoom;   // --room: the room the game starts in (its id)
+static bool s_debugItem;          // --debug-item: the Debug Mirror from the start
 static uint8_t s_load[BM_SNAPSHOT_CAPACITY];
 static uint32_t s_loadSize;
 static void writeSnapshotFile(void);
@@ -119,19 +152,38 @@ typedef struct BmGameStats
   uint32_t sendRuntimeCycles;  // of sendCycles, sending the runtime through the bootstrap
   uint32_t followChecks;      // input mirror: state checksums compared with the other device's
   uint32_t followMismatches;  // ... and how many differed
+  uint32_t items;        // things the player carries: the amounts of all inventory entries
+  uint32_t inventoryCrc; // CRC-32 over the inventory's keys and amounts (0: empty)
 } BmGameStats;
 BmGameStats bm_game_stats;
+#ifdef BM_PROFILE
+uint32_t bm_profile_keys[2];   // poked: a size (not 0: in use) and the keys held
+#endif
 
 static BmPack s_pack;
 static BmGame s_game BM_EWRAM_BSS;
 static BmAutopilot s_pilot;
 
-#ifndef BM_LIVE_CONTENT_SIZE
-#  define BM_LIVE_CONTENT_SIZE (64 * 1024)
+#ifdef BM_NATIVE_SLOT_BYTES
+// Room for a pack's native code (src/script/native.c): the images that run it have one.
+uint32_t bm_native_slot[BM_NATIVE_SLOT_BYTES / 4];
+uint32_t bm_native_slot_bytes = BM_NATIVE_SLOT_BYTES;   // not const: a weak constant can be folded away
 #endif
-static uint8_t s_content[2][BM_LIVE_CONTENT_SIZE] BM_EWRAM_BSS;
+
+// The content pool for packs that arrive over the link (src/link/live.h). On the GBA it is
+// what the program leaves of EWRAM (the linker script); a multiboot image's embedded pack
+// lies at its start, so its room is used again once another pack arrives.
+#ifdef BM_PLATFORM_GBA
+extern uint8_t __bm_pool_start[], __bm_pool_end[];
+#  define POOL __bm_pool_start
+#  define POOL_SIZE ((uint32_t)(__bm_pool_end - __bm_pool_start))
+#else
+static uint8_t s_pool[256 * 1024] __attribute__((aligned(4)));
+#  define POOL s_pool
+#  define POOL_SIZE ((uint32_t)sizeof(s_pool))
+#endif
 static BmLive s_live BM_EWRAM_BSS;
-static BmGameLive s_gameLive = { &s_game, &s_pack, &s_pilot };
+static BmGameLive s_gameLive = { &s_game, &s_pack, &s_pilot, false, { 0 } };
 
 #ifdef BM_GAME_SEND
 extern const uint8_t bm_embedded_bootstrap[], bm_embedded_bootstrap_end[];
@@ -153,7 +205,7 @@ static void sendToOther(const uint8_t *pPackData, uint32_t packSize)
   BmTransferStats stats;
   bmHalLinkStop();
   uint32_t started = bmHalCycles();
-  BmTransferResult result = bmTransferSend(&images, pPackData, packSize, state, size, &stats);
+  BmTransferResult result = bmTransferSend(&images, pPackData, packSize, (int32_t)s_game.roomIndex, state, size, &stats);
   bm_game_stats.sendCycles = bmHalCycles() - started;
   bm_game_stats.sendWords = stats.words;
   bm_game_stats.sendRuntimeCycles = stats.runtimeCycles;
@@ -187,13 +239,17 @@ static bool loadSnapshot(const uint8_t *pData, uint32_t size)
 /// Checksum of the game state as it is now, for comparing two devices.
 static uint32_t stateCrc(void)
 {
-  static uint8_t buffer[BM_SNAPSHOT_CAPACITY] BM_EWRAM_BSS;
+  static uint8_t buffer[BM_SNAPSHOT_CAPACITY] BM_MAILBOX_SECTION;
   BmStateBlock blocks[2];
   // Only the game itself (the first block): the autopilot's own state is not played along.
   stateBlocks(blocks);
   return bmCrc32(0, buffer, bmStateWrite(blocks, 1, BM_STATE_SNAPSHOT, buffer, sizeof(buffer)));
 }
 
+#ifndef BM_OVERLAY
+#  define BM_OVERLAY 0
+#endif
+static bool s_overlay = BM_OVERLAY;   // the debug overlay from the start (L + R + Select toggles it)
 static uint32_t s_snapshotFrame = BM_SNAPSHOT_FRAME;
 static bool s_waitForMirror;   // --follow: do not play until another device's keys arrive
 #ifdef BM_PLATFORM_HOST
@@ -202,13 +258,135 @@ static bool s_realtime;        // --realtime: 60 frames per second also without 
 static uint32_t s_randomKeys;  // --random-keys N: keys change at random, every N frames on average (tests)
 #endif
 
+// The loading box (while a pack arrives and the game waits for it): drawn with the engine's
+// font from a little pack of its own (builtin_font.h), as the game's pack is not there.
+// Script code is verified in spare time while a frame has used fewer lines than this (of 228),
+// as much as fits into the rest, counted as code words: a line verifies more than this many.
+#define BM_SPARE_LINES 180
+#define BM_SPARE_WORDS_PER_LINE 12
+
+static BmPack s_fontPack;
+static bool s_loadingShown;
+
+static void loadingBox(uint32_t frame)
+{
+  BmUi *ui = &s_game.ui;
+  if (!s_loadingShown)
+  {
+    if (bmPackOpen(&s_fontPack, bm_builtin_font_pack, sizeof(bm_builtin_font_pack), false) != BM_PACK_OK) return;
+    if (!ui->ready) bmUiInit(ui, &s_fontPack, NULL);
+    else bmUiRebind(ui, &s_fontPack);
+    bmUiClear(ui);
+    bmUiFrame(ui, 2, 6, 26, 8);
+    bmUiLabel(ui, 4, 7, "Loading");
+    s_loadingShown = true;
+  }
+  else if (frame % 8 != 0)
+  {
+    return;   // a few times a second is enough, and leaves the time to the link
+  }
+  BmLiveProgress p;
+  bmLiveGetProgress(&s_live, &p);
+  bmUiFillRect(ui, 3, 8, 24, 5);   // the box's inside again (cleared cells would show the room undimmed)
+  if (!p.receiving)
+  {
+    bmUiLabel(ui, 4, 9, "Waiting for the PC");
+    // A dot running along: it is alive.
+    bmUiLabel(ui, 4 + (int)((frame / 16) % 18), 11, ".");
+  }
+  else
+  {
+    bmUiLabel(ui, 4, 8, "Receiving the game");
+    bmUiGauge(ui, 4, 9, 22, (int32_t)(p.bytes / 256), (int32_t)(p.totalBytes / 256));
+    int x = 4;
+    bmUiNumber(ui, x, 10, (int32_t)(p.bytes / 1024), 3);
+    x += 3;
+    x += bmUiLabel(ui, x, 10, " of ");
+    bmUiNumber(ui, x, 10, (int32_t)((p.totalBytes + 1023) / 1024), 3);
+    x += 3;
+    x += bmUiLabel(ui, x, 10, " KB  ");
+    bmUiNumber(ui, x, 10, p.totalBytes ? (int32_t)((uint64_t)p.bytes * 100 / p.totalBytes) : 0, 3);
+    bmUiLabel(ui, x + 3, 10, "%");
+    x = 4;
+    x += bmUiLabel(ui, x, 12, "Chunks ");
+    bmUiNumber(ui, x, 12, (int32_t)p.chunks, 3);
+    x += 3;
+    x += bmUiLabel(ui, x, 12, " of ");
+    bmUiNumber(ui, x, 12, (int32_t)p.chunkCount, 3);
+  }
+  bmUiShow(ui, true);
+  bmUiPresent(ui);
+}
+
+// The same box while the game waits for a room over the link (a door into one the pack left
+// out, bmGameWaitingForRoom): asking the PC; when the pack comes, loadingBox shows it arriving;
+// with no answer, the choice to try again or cancel. Drawn with the game's own font.
+static bool s_roomBoxShown;
+static uint8_t s_roomBoxState;
+
+static void roomBox(uint32_t frame)
+{
+  BmUi *ui = &s_game.ui;
+  bool menu = false;
+  uint8_t choice = 0;
+  bmGameWaitingForRoom(&s_game, &menu, &choice);
+  uint8_t state = (uint8_t)(menu ? 2 + choice : 1);
+  if (!s_roomBoxShown || state != s_roomBoxState)
+  {
+    bmUiClear(ui);
+    bmUiFrame(ui, 2, 6, 26, 8);
+    bmUiLabel(ui, 4, 7, "Loading");
+    s_roomBoxShown = true;
+    s_roomBoxState = state;
+    frame = 0;
+  }
+  else if (frame % 8 != 0)
+  {
+    return;
+  }
+  bmUiFillRect(ui, 3, 8, 24, 5);   // the box's inside again (cleared cells would show the room undimmed)
+  bmUiLabel(ui, 4, 8, "The next room comes");
+  bmUiLabel(ui, 4, 9, "over the cable.");
+  if (!menu)
+  {
+    bmUiLabel(ui, 4, 11, "Waiting for the PC");
+    bmUiLabel(ui, 4 + (int)((s_game.frame / 16) % 18), 12, ".");
+  }
+  else
+  {
+    bmUiLabel(ui, 4, 10, "No answer from the PC.");
+    bmUiLabel(ui, 4, 11, choice == 0 ? "> Try again" : "  Try again");
+    bmUiLabel(ui, 4, 12, choice == 1 ? "> Cancel" : "  Cancel");
+  }
+  bmUiShow(ui, true);
+  bmUiPresent(ui);
+}
+
 static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autoplay)
 {
-  BmDeviceHandle device = NULL;
-  if (bmCreateDevice(bmGetPhysicalDevice(), &device) != BM_SUCCESS) return 1;
-  g_defaultDevice = device;
-  if (bmPackOpen(&s_pack, pData, size, false) != BM_PACK_OK) return 2;
+  // Without a pack (a runtime image, game_runtime_mb.gba): it waits for one over the link,
+  // with the loading box, and starts the game with what arrives.
+  bool noPack = size == 0;
+  if (!noPack && bmPackOpen(&s_pack, pData, size, false) != BM_PACK_OK) return 2;
+  if (noPack)
+  {
+    memset(&s_pack, 0, sizeof(s_pack));
+    bmVideoInit();
+  }
+  else
+  {
+#ifdef BM_PLATFORM_HOST
+  if (bmGameStart(&s_game, &s_pack, s_startRoom) != BM_SUCCESS) return 3;
+  if (s_debugItem)
+  {
+    // --debug-item: the Debug Mirror from the start (as L + R + Start gives it).
+    uint32_t key = 2166136261u;
+    for (const char *n = "DebugMirror"; *n; n++) key = (key ^ (uint8_t)*n) * 16777619u;
+    bmInventoryGive(&s_game.inventory, key, 1);
+  }
+#else
   if (bmGameStart(&s_game, &s_pack, NULL) != BM_SUCCESS) return 3;
+#endif
 #ifdef BM_PLATFORM_GBA
   if (!autoplay) bmGameReadSaveGame(&s_game);  // continue where the last save point was
 #else
@@ -217,26 +395,64 @@ static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autopl
 #ifdef BM_PLATFORM_HOST
   if (s_loadPath != NULL && !loadSnapshot(s_load, s_loadSize)) return 4;
 #endif
+  }
+  {
+    // The snapshots' schema hash now, not in the frame of the first one (state.c keeps it).
+    BmStateBlock blocks[2];
+    bmStateSchemaHash(blocks, stateBlocks(blocks));
+  }
   BmLiveHooks hooks = bmGameLiveHooks(&s_gameLive);
-  bmLiveInit(&s_live, &hooks, s_content[0], s_content[1], BM_LIVE_CONTENT_SIZE, &s_pack);
+  bmLiveInit(&s_live, &hooks, POOL, POOL_SIZE, &s_pack);
+  if (noPack)
+  {
+    s_live.packReleased = true;   // nothing to run until a pack is there
+    s_gameLive.released = true;
+  }
   bmLiveStart(&s_live);
+  if (!noPack) bmOverlayInit(&s_game, s_overlay);
 
   uint32_t lastVideoFrame = bmVideoWaitFrame();
   uint32_t catchUp = 0;
+  uint32_t waited = 0;   // frames the loading box has been up
   for (uint32_t frame = 0; frames == 0 || frame < frames; frame++)
   {
     if (catchUp == 0)
     {
       uint32_t videoFrame = bmVideoWaitFrame();
-      if (videoFrame != lastVideoFrame + 1) bm_game_stats.lagFrames += videoFrame - lastVideoFrame - 1;
+      // The first game frame belongs to the loading: it enters the first room and verifies
+      // the scripts it uses (actors.h, bmActorsVerifyInUse). What it misses is not counted.
+      if (videoFrame != lastVideoFrame + 1 && frame > 1) bm_game_stats.lagFrames += videoFrame - lastVideoFrame - 1;
       lastVideoFrame = videoFrame;
     }
-    if (bm_state_inbox.size != 0)
+    if (bm_state_inbox.size != 0 && !bmLiveWaiting(&s_live))
     {
       if (loadSnapshot(bm_state_inbox.data, bm_state_inbox.size)) bm_game_stats.snapshotsLoaded++;
       bm_state_inbox.size = 0;
     }
     bmLiveFrame(&s_live);
+    if (bmLiveWaiting(&s_live))
+    {
+      // The pack is being replaced over itself (or there was none): nothing of it may be read
+      // until the new one is applied. The picture stays, with the loading box over it; the
+      // sound is quiet.
+      loadingBox(waited++);
+      int8_t *left, *right;
+      bmHalAudioBuffers(&left, &right);
+      memset(left, 0, BM_HAL_AUDIO_FRAME_SAMPLES);
+      memset(right, 0, BM_HAL_AUDIO_FRAME_SAMPLES);
+#ifdef BM_PLATFORM_HOST
+      if (s_frameHook != NULL && !s_frameHook()) break;
+#endif
+      frame--;
+      continue;
+    }
+    if (s_loadingShown)
+    {
+      // The new pack is there: the game cleared and rebound its UI to it (bmGameStart, or the
+      // room entered again).
+      s_loadingShown = false;
+      waited = 0;
+    }
     if (bmLiveCapturing(&s_live))
     {
       // The video state is being read over the link: hold still until it is through.
@@ -247,6 +463,10 @@ static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autopl
       continue;
     }
     uint16_t keys = autoplay ? bmAutopilotKeys(&s_pilot, &s_game) : bmHalInputKeys();
+#ifdef BM_PROFILE
+    // Profiling builds: keys from the link (bmlink's poke: a mailbox of a size and the keys).
+    if (bm_profile_keys[0] != 0) keys = (uint16_t)bm_profile_keys[1];
+#endif
 #ifdef BM_PLATFORM_HOST
     if (s_randomKeys != 0)
     {
@@ -316,6 +536,14 @@ static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autopl
     }
 #endif
     bmGameFrame(&s_game, keys);
+    if (bmGameWaitingForRoom(&s_game, NULL, NULL)) roomBox(s_game.frame);
+    else if (s_roomBoxShown)
+    {
+      // The room came (or the wait was cancelled): the game's own UI again.
+      s_roomBoxShown = false;
+      bmUiClear(&s_game.ui);
+      s_game.hudDirty = true;
+    }
     if (s_snapshotFrame != 0 && s_game.frame == s_snapshotFrame)
     {
       takeSnapshot(&bm_state_outbox);
@@ -323,10 +551,25 @@ static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autopl
       writeSnapshotFile();
 #endif
     }
+    // Spare time in this frame: verify a little more of the scripts not used yet (they are
+    // opened without verifying, vm.h), a function at a time while a fifth of the frame is left.
+    // The budget per line is an estimate: with the verifier as Thumb code in IWRAM, 12 words a
+    // line kept the autoplay runs' missed frames where they were; 16 did not.
+    // (Only while this frame's time is not over: a frame that ran late has no time to spare,
+    // and its line number would say otherwise.)
+    {
+      uint32_t used = (uint32_t)(bmHalVideoLine() + 228 - 160) % 228;
+      if (bmHalVideoFrameCount() == lastVideoFrame && used < BM_SPARE_LINES)
+        bmActorsVerifySome(&s_game, (BM_SPARE_LINES - used) * BM_SPARE_WORDS_PER_LINE);
+    }
     bm_game_stats.frames++;
     bm_game_stats.deaths = s_game.deaths;
     bm_game_stats.roomChanges = s_game.roomChanges;
     bm_game_stats.roomIndex = s_game.roomIndex;
+    bm_game_stats.items = 0;
+    for (uint32_t k = 0; k < s_game.inventory.count; k++) bm_game_stats.items += s_game.inventory.amount[k];
+    bm_game_stats.inventoryCrc = s_game.inventory.count == 0 ? 0
+                               : bmCrc32(bmCrc32(0, s_game.inventory.key, s_game.inventory.count * 4u), s_game.inventory.amount, s_game.inventory.count);
     bm_game_stats.gameFrame = s_game.frame;
     bm_game_stats.liveApplied = s_live.applied;
     bm_game_stats.soundCheck = s_game.sound.outputCrc;
@@ -335,6 +578,7 @@ static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autopl
     uint32_t lines = (uint32_t)(bmHalVideoLine() + 228 - 160) % 228;
     if (lines > bm_game_stats.loadPeak) bm_game_stats.loadPeak = lines;
     bm_game_stats.loadTotal += lines;
+    bmOverlayFrame(&s_game, keys, lines);
     bm_game_stats.nativeCalls = bm_native_calls;
     bm_game_stats.scriptCycles = bm_script_cycles;
     bm_game_stats.scriptErrors = bm_script_errors;
@@ -393,6 +637,8 @@ static int writePpm(const char *path, const uint16_t *pixels)
 // --- Window mode ---------------------------------------------------------------------------
 
 static const char *s_savePath;
+// Only the window keeps a save file (a run without one, for tests, starts afresh each time).
+#  ifdef BM_GAME_WINDOW
 static uint8_t s_saveWritten[BM_HAL_SAVE_SIZE];
 
 static void defaultSavePath(void)
@@ -432,6 +678,39 @@ static void writeSaveFile(void)
   fclose(f);
   memcpy(s_saveWritten, bmHalHostSaveMemory(), BM_HAL_SAVE_SIZE);
 }
+#  endif
+
+#  ifdef __EMSCRIPTEN__
+// Run from the editor in the browser (web_editor.h): the pack the game plays came from the
+// editor, and the editor sends newer ones.
+static bool s_fromEditor;
+static uint8_t *s_editorPack;
+
+// At a frame boundary: a pack the editor sent is put in place, from the start (mode 0) or as a
+// reload that keeps the game going and the scripts that did not change (mode 3).
+static void takeEditorPack(void)
+{
+  uint32_t size = 0;
+  int mode = 0;
+  uint8_t *data = bmWebTakePack(&size, &mode);
+  if (data == NULL) return;
+  BmPack pack;
+  BmLiveHooks hooks = bmGameLiveHooks(&s_gameLive);
+  if (bmPackOpen(&pack, data, size, true) == BM_PACK_OK &&
+      hooks.usePack(hooks.pContext, &pack, mode == 0 ? BM_LIVE_RESTART : BM_LIVE_MODULE, NULL))
+  {
+    free(s_editorPack);   // the game no longer reads the old one
+    s_editorPack = data;
+    printf("game: pack from the editor, %u bytes, %s\n", (unsigned)size, mode == 0 ? "from the start" : "reloaded");
+    if (mode == 0) memset(&s_pilot, 0, sizeof(s_pilot));
+  }
+  else
+  {
+    fprintf(stderr, "game: the pack from the editor was not used\n");
+    free(data);
+  }
+}
+#  endif
 
 #  ifdef BM_GAME_WINDOW
 static bool windowFrame(void)
@@ -442,6 +721,9 @@ static bool windowFrame(void)
   if (!bmWindowFrame(pixels, &keys)) return false;
   bmHalHostSetKeys(keys);
   if (bm_game_stats.frames % 60 == 0) writeSaveFile();
+#    ifdef __EMSCRIPTEN__
+  if (s_fromEditor) takeEditorPack();
+#    endif
   return true;
 }
 #  endif
@@ -467,6 +749,9 @@ int main(int argc, char **argv)
     else if (strcmp(argv[i], "--no-save") == 0) save = false;
     else if (strcmp(argv[i], "--sound-check") == 0 && i + 1 < argc) soundCheckPath = argv[++i];
     else if (strcmp(argv[i], "--autoplay") == 0) autoplay = true;
+    else if (strcmp(argv[i], "--overlay") == 0) s_overlay = true;
+    else if (strcmp(argv[i], "--room") == 0 && i + 1 < argc) s_startRoom = argv[++i];
+    else if (strcmp(argv[i], "--debug-item") == 0) s_debugItem = true;
     else if (strcmp(argv[i], "--follow") == 0) s_waitForMirror = true;
     else if (strcmp(argv[i], "--realtime") == 0) s_realtime = true;
     else if (strcmp(argv[i], "--random-keys") == 0 && i + 1 < argc) s_randomKeys = (uint32_t)atoi(argv[++i]);
@@ -494,6 +779,11 @@ int main(int argc, char **argv)
     else out = argv[i];
   }
   if (!window) window = !headless && !framesGiven && !trace && out == NULL;
+#  ifdef __EMSCRIPTEN__
+  listen = false;  // a page has no sockets to listen on; the save game lives as long as the page
+  s_fromEditor = bmWebFromEditor();
+  if (s_fromEditor) save = false;
+#  endif
 #  ifdef BM_GAME_DEFAULT_PACK
   if (packPath == NULL) packPath = BM_GAME_DEFAULT_PACK;
 #  endif
@@ -527,14 +817,31 @@ int main(int argc, char **argv)
   bool headlessLink = !window && listenGiven;
   if (headlessLink) bmHostLinkListen((uint16_t)port);
   if (s_waitForMirror || s_untilFrame != 0) frames = 0;
-  FILE *f = fopen(packPath, "rb");
-  if (f == NULL) { perror(packPath); return 1; }
-  fseek(f, 0, SEEK_END);
-  long size = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  uint8_t *data = malloc((size_t)size);
-  if (fread(data, 1, (size_t)size, f) != (size_t)size) { fclose(f); return 1; }
-  fclose(f);
+  uint8_t *data = NULL;
+  long size = 0;
+#  ifdef __EMSCRIPTEN__
+  if (s_fromEditor)
+  {
+    // The first pack comes from the editor.
+    bmWebListen();
+    uint32_t editorSize = 0;
+    int mode = 0;
+    while ((data = bmWebTakePack(&editorSize, &mode)) == NULL) emscripten_sleep(20);
+    size = (long)editorSize;
+    s_editorPack = data;
+  }
+#  endif
+  if (data == NULL)
+  {
+    FILE *f = fopen(packPath, "rb");
+    if (f == NULL) { perror(packPath); return 1; }
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    data = malloc((size_t)size);
+    if (fread(data, 1, (size_t)size, f) != (size_t)size) { fclose(f); return 1; }
+    fclose(f);
+  }
 
   int result;
   if (trace)
@@ -592,16 +899,22 @@ int main(int argc, char **argv)
   }
   if (result == 0)
   {
-    printf("room %s, player %d,%d, deaths %u, hurts %u, room changes %u after %u frames\n", bmGameRoomId(&s_game),
+    printf("room %s, player %d,%d, deaths %u, hurts %u, room changes %u after %u frames, items %u\n", bmGameRoomId(&s_game),
            (int)BM_FIX_INT(s_game.player.x), (int)BM_FIX_INT(s_game.player.y), (unsigned)s_game.deaths,
-           (unsigned)s_game.hurts, (unsigned)s_game.roomChanges, frames);
+           (unsigned)s_game.hurts, (unsigned)s_game.roomChanges, frames, (unsigned)bm_game_stats.items);
   }
+#  ifdef __EMSCRIPTEN__
+  if (s_fromEditor) data = s_editorPack;   // the first pack may have been replaced (and freed) since
+#  endif
   free(data);
   return result;
 }
 #else
 int main(void)
 {
+  uint32_t size = bm_rom_pack_slot.size;
+  if (size != 0)  // an exported game: the pack follows the program in ROM
+    return run((const uint8_t *)(0x08000000u + bm_rom_pack_slot.offset), size, 0, BM_AUTOPLAY);
   return run(bm_embedded_pack, (uint32_t)(bm_embedded_pack_end - bm_embedded_pack), 0, BM_AUTOPLAY);
 }
 #endif

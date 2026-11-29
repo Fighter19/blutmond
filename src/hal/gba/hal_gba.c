@@ -16,14 +16,70 @@ extern volatile uint32_t bm_vblank_count;
 extern void bm_irq_handler(void);
 static bool s_irqReady;
 
-// Line table: register offset and its values. One extra entry because the H-blank DMA of the
+// Line tables. Slots 0 and 1 are fed by H-blank DMA (channels 0 and 3), slot 2 by the H-blank
+// interrupt. The vertical-blank interrupt (irq.S) restarts them all from bm_hal_lines: it takes
+// `next` as `shown` and writes line 0's value; every H-blank then writes the next line's. So a
+// frame that runs late shows the last table again, rather than the DMA reading on past its end.
+// Two buffers per slot: a new table is written into the one not shown, and is shown from the
+// next vertical blank on, never torn. One extra entry each because the H-blank transfer of the
 // last line reads one value past the end.
-static uint16_t s_lineReg = 0xFFFF;
-static uint16_t s_lineValues[GBA_SCREEN_HEIGHT + 1] BM_EWRAM_BSS;
+typedef struct LineSlot
+{
+  volatile uint16_t *pReg;     // NULL: off
+  const uint16_t *pValues;
+} LineSlot;
+struct
+{
+  LineSlot next[BM_HAL_LINE_TABLES];    // offset 0: what the next vertical blank shows
+  LineSlot shown[BM_HAL_LINE_TABLES];   // offset 24: what is shown now (written by irq.S)
+} bm_hal_lines;   // IWRAM (.bss)
+// The DMA slots' buffers in EWRAM. The third slot's too, unless the program has its own
+// (apps/game/main.c: in IWRAM for a multiboot image, whose EWRAM is short); its own section,
+// so that this one is dropped then.
+static uint16_t s_lineValuesDma[2][2][GBA_SCREEN_HEIGHT + 1] BM_EWRAM_BSS;
+__attribute__((weak, section(".sbss.bm_hal_line_values_irq"))) uint16_t bm_hal_line_values_irq[2][GBA_SCREEN_HEIGHT + 1];
+
+#if BM_LIGHT_EXPERIMENTAL
+// The palette stream (bmHalPaletteStream), taken at the vertical blank by irq.S as the line
+// tables are: it copies row 0 into palette memory and starts DMA channel 3 on the next rows,
+// one row an H-blank.
+typedef struct PaletteStream
+{
+  const uint16_t *pRows;   // NULL: off
+  uint32_t first, count;
+} PaletteStream;
+struct
+{
+  PaletteStream next;      // offset 0
+  PaletteStream shown;     // offset 12
+} bm_hal_stream BM_EWRAM_BSS;
+#endif
 
 const char *bmHalPlatformName(void)
 {
   return "gba";
+}
+
+// What bmHalScreen found, 0xFF until it was asked (tests set it in mGBA: bmlink poke).
+uint8_t bm_hal_screen = 0xFF;
+
+static BmHalScreen findScreen(void)
+{
+  // mGBA: its debug register answers (switched off again right away).
+  GBA_REG_MGBA_DEBUG = 0xC0DE;
+  bool mgba = GBA_REG_MGBA_DEBUG == 0x1DEA;
+  GBA_REG_MGBA_DEBUG = 0;
+  if (mgba || GBA_NOCASH_NAME == 0x67246F6Eu) return BM_HAL_SCREEN_EMULATOR;   // "no$g"
+  // The BIOS checksum (SWI 0x0D): 0xBAAE187F on a GBA and a GBA SP, 0xBAAE1880 on a DS.
+  register uint32_t sum __asm__("r0");
+  __asm__ volatile("swi 0x0D" : "=r"(sum) : : "r1", "r2", "r3", "memory");
+  return sum == 0xBAAE1880u ? BM_HAL_SCREEN_DS : BM_HAL_SCREEN_GBA;
+}
+
+BmHalScreen bmHalScreen(void)
+{
+  if (bm_hal_screen == 0xFF) bm_hal_screen = (uint8_t)findScreen();
+  return (BmHalScreen)bm_hal_screen;
 }
 
 void bmHalGetMemoryRanges(BmHalMemoryRange *pRanges, uint32_t count)
@@ -65,24 +121,16 @@ void bmHalPaletteWrite(uint16_t index, uint16_t bgr555)
   }
 }
 
+void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t count)
+{
+  volatile uint16_t *p = GBA_PALETTE + index;
+  if (index + count > BM_HAL_PALETTE_SIZE) count = index < BM_HAL_PALETTE_SIZE ? (uint16_t)(BM_HAL_PALETTE_SIZE - index) : 0;
+  for (uint16_t i = 0; i < count; i++) p[i] = pColours[i] & 0x7FFF;
+}
+
 uint16_t bmHalPaletteRead(uint16_t index)
 {
   return index < BM_HAL_PALETTE_SIZE ? GBA_PALETTE[index] : 0;
-}
-
-static void restartLineTable(void)
-{
-  GBA_REG_DMA0CNT_H = 0;
-  if (s_lineReg == 0xFFFF)
-  {
-    return;
-  }
-  // Line 0 gets its value now; every H-blank then copies the value for the next line.
-  GBA_REG16(s_lineReg) = s_lineValues[0];
-  GBA_REG_DMA0SAD = (uint32_t)&s_lineValues[1];
-  GBA_REG_DMA0DAD = GBA_IO + s_lineReg;
-  GBA_REG_DMA0CNT_L = 1;
-  GBA_REG_DMA0CNT_H = GBA_DMA_ENABLE | GBA_DMA_START_HBLANK | GBA_DMA_REPEAT | GBA_DMA_DEST_FIXED;
 }
 
 uint16_t bmHalVideoLine(void)
@@ -115,55 +163,104 @@ uint32_t bmHalCycles(void)
 //
 // Two buffers per side: one plays (DMA 1 and 2 feed FIFO A and B, timer 0 asks for a sample
 // every 924 cycles, so a video frame is exactly 304 samples) while the program fills the
-// other; at each vertical blank they swap. The buffers are a little longer than a frame, so a
-// DMA request that falls just before the swap reads silence instead of something else.
+// other. The interrupt handler (irq.S) starts at each vertical blank the pair filled last,
+// handed over when the program waits for that blank (bm_hal_audio_next). A frame that ran
+// late handed none over: then a frame of silence plays (rather than the DMA reading on past
+// the buffer, over the other pair: old sound again). The buffers are a little longer than a
+// frame, so a DMA request that falls just before the restart reads silence too.
+//
+// That must not happen while the sound plays: 16 samples of silence, and the frame's last 16
+// lost, are a click (heard as crackling over a quiet held note). The FIFOs ask for 16 bytes
+// every 16 samples, exactly every 12 lines (16 * 924 = 12 * 1232 cycles), so where those
+// requests fall against the vertical blank stays as it was when the sound started. Started
+// from the interrupt handler, the first came within a sample of the restart, and a handler a
+// little later than that first one (it varies on the device) let one in before the restart.
+// Started on line 214 instead, the first request comes some 6 lines after each blank: the
+// restart may be that late (measured in mGBA by delaying it; line 218 would be the worst).
 
 #define AUDIO_BUFFER (BM_HAL_AUDIO_FRAME_SAMPLES + 16)
-static int8_t s_audio[2][2][AUDIO_BUFFER];   // in fast memory: written once per sample
+#define AUDIO_START_LINE 214
+#define AUDIO_DMA (GBA_DMA_ENABLE | GBA_DMA_START_FIFO | GBA_DMA_32BIT | GBA_DMA_REPEAT | GBA_DMA_DEST_FIXED)
+// In fast memory: written once per sample. Aligned like the silence: the DMA moves words and
+// leaves out the address's low two bits, so an odd address had each frame start with the bytes
+// before it and lose its last ones (a buzz of 60 a second, loudest on low held notes).
+static int8_t s_audio[2][2][AUDIO_BUFFER] __attribute__((aligned(4)));
 static uint8_t s_audioFill;   // the pair being filled
 static bool s_audioOn;
+static bool s_audioFilled;    // the pair was given out this frame (bmHalAudioBuffers)
+int8_t bm_hal_audio_silence[AUDIO_BUFFER] BM_EWRAM_BSS __attribute__((aligned(4)));
+// Read by irq.S: left, right (0: none handed over), sound on.
+struct { int8_t *pLeft, *pRight; uint32_t on; } bm_hal_audio_next BM_EWRAM_BSS;
 
 void bmHalAudioStart(void)
 {
   if (s_audioOn) return;
   GBA_REG_SOUNDCNT_X = 0x80;     // sound on
-  // Both direct sound channels at full volume, timer 0; A on the left, B on the right; FIFOs reset.
-  GBA_REG_SOUNDCNT_H = 0x0004 | 0x0008 | 0x0200 | 0x0800 | 0x1000 | 0x8000;
   GBA_REG_TM0CNT_H = 0;
   GBA_REG_TM0CNT_L = (uint16_t)(65536 - 924);
-  GBA_REG_TM0CNT_H = 0x80;
-  s_audioOn = true;
+  GBA_REG_DMA1DAD = GBA_FIFO_A;
+  GBA_REG_DMA2DAD = GBA_FIFO_B;
+  GBA_REG_DMA1SAD = (uint32_t)bm_hal_audio_silence;
+  GBA_REG_DMA2SAD = (uint32_t)bm_hal_audio_silence;
+  // Both direct sound channels at full volume, timer 0; A on the left, B on the right. The
+  // FIFOs are emptied and the timer started on a chosen line (AUDIO_START_LINE), with
+  // interrupts off for those few writes, so the FIFO requests fall where they should.
+  for (;;)
+  {
+    while (GBA_REG_VCOUNT != AUDIO_START_LINE) {}
+    uint16_t ime = GBA_REG_IME;
+    GBA_REG_IME = 0;
+    if (GBA_REG_VCOUNT != AUDIO_START_LINE)
+    {
+      GBA_REG_IME = ime;   // an interrupt took the line: the next frame's
+      continue;
+    }
+    GBA_REG_SOUNDCNT_H = 0x0004 | 0x0008 | 0x0200 | 0x0800 | 0x1000 | 0x8000;
+    GBA_REG_DMA1CNT_H = AUDIO_DMA;
+    GBA_REG_DMA2CNT_H = AUDIO_DMA;
+    GBA_REG_TM0CNT_H = 0x80;
+    s_audioOn = true;
+    bm_hal_audio_next.on = 1;
+    GBA_REG_IME = ime;
+    break;
+  }
 }
 
 void bmHalAudioBuffers(int8_t **ppLeft, int8_t **ppRight)
 {
   *ppLeft = s_audio[s_audioFill][0];
   *ppRight = s_audio[s_audioFill][1];
+  s_audioFilled = true;
 }
 
-static void swapAudio(void)
+// The pair filled this frame goes to the interrupt handler, to play from the next blank.
+static void handOverAudio(void)
 {
-  if (!s_audioOn) return;
-  GBA_REG_DMA1CNT_H = 0;
-  GBA_REG_DMA2CNT_H = 0;
-  GBA_REG_DMA1SAD = (uint32_t)s_audio[s_audioFill][0];
-  GBA_REG_DMA1DAD = GBA_FIFO_A;
-  GBA_REG_DMA2SAD = (uint32_t)s_audio[s_audioFill][1];
-  GBA_REG_DMA2DAD = GBA_FIFO_B;
-  uint16_t control = GBA_DMA_ENABLE | GBA_DMA_START_FIFO | GBA_DMA_32BIT | GBA_DMA_REPEAT | GBA_DMA_DEST_FIXED;
-  GBA_REG_DMA1CNT_H = control;
-  GBA_REG_DMA2CNT_H = control;
+  if (!s_audioOn || !s_audioFilled) return;
+  s_audioFilled = false;
+  bm_hal_audio_next.pRight = s_audio[s_audioFill][1];
+  bm_hal_audio_next.pLeft = s_audio[s_audioFill][0];   // last: the handler reads it first
   s_audioFill ^= 1;
 }
 
 uint32_t bmHalVideoWaitVBlank(void)
 {
   initInterrupts();
+  handOverAudio();
   // BIOS VBlankIntrWait: halts the CPU until the next VBlank interrupt. The returned count
   // comes from the interrupt handler, so missed frames show up as gaps.
   __asm__ volatile("swi 0x05" ::: "r0", "r1", "r2", "r3", "memory");
-  restartLineTable();
-  swapAudio();
+  // The third table switched off and no longer shown: no more H-blank interrupts.
+  if (bm_hal_lines.shown[2].pReg == NULL && bm_hal_lines.next[2].pReg == NULL && (GBA_REG_IE & GBA_IRQ_HBLANK))
+  {
+    GBA_REG_IE &= (uint16_t)~GBA_IRQ_HBLANK;
+    GBA_REG_DISPSTAT &= (uint16_t)~GBA_DISPSTAT_HBLANK_IRQ;
+  }
+  return bm_vblank_count;
+}
+
+uint32_t bmHalVideoFrameCount(void)
+{
   return bm_vblank_count;
 }
 
@@ -186,9 +283,14 @@ uint16_t bmHalVideoReadReg(uint16_t offset)
 
 uint32_t bmHalVideoSnapshotPart(uint32_t offset, uint8_t *pOut, uint32_t size)
 {
-  BmPpuSnapshotSource source = {
-    s_regs, (const volatile uint8_t *)GBA_VRAM, GBA_PALETTE, GBA_OAM, { s_lineReg }, { s_lineValues },
-  };
+  BmPpuSnapshotSource source = { s_regs, (const volatile uint8_t *)GBA_VRAM, GBA_PALETTE, GBA_OAM, { 0 }, { NULL } };
+  for (uint32_t t = 0; t < BM_HAL_LINE_TABLES; t++)
+  {
+    // The tables as last set.
+    const LineSlot *l = &bm_hal_lines.next[t];
+    source.lineRegs[t] = l->pReg != NULL ? (uint16_t)((uint32_t)l->pReg - GBA_IO) : 0xFFFF;
+    source.pLineValues[t] = l->pValues;
+  }
   return bmPpuSnapshotPart(&source, offset, pOut, size);
 }
 
@@ -198,7 +300,23 @@ void bmHalVramWrite(uint32_t offset, const void *pData, uint32_t size)
   {
     return;
   }
+  // Video memory takes 16- and 32-bit writes only. Aligned (tiles in a pack are): words; a
+  // room's tiles took ten times as long built from bytes.
+  if ((((uintptr_t)pData | offset) & 3) == 0)
+  {
+    volatile uint32_t *pDst = (volatile uint32_t *)(GBA_VRAM + offset);
+    const uint32_t *pSrc = (const uint32_t *)pData;
+    for (uint32_t words = size / 4; words != 0; words--) *pDst++ = *pSrc++;
+    if (size & 2) *(volatile uint16_t *)pDst = *(const uint16_t *)pSrc;
+    return;
+  }
   volatile uint16_t *pDst = (volatile uint16_t *)(GBA_VRAM + offset);
+  if (((uintptr_t)pData & 1) == 0)
+  {
+    const uint16_t *pSrc = (const uint16_t *)pData;
+    for (uint32_t i = 0; i < size / 2; i++) pDst[i] = pSrc[i];
+    return;
+  }
   const uint8_t *pSrc = (const uint8_t *)pData;
   for (uint32_t i = 0; i < size / 2; i++)
   {
@@ -218,24 +336,65 @@ void bmHalOamWrite(uint32_t first, const uint16_t *pData, uint32_t count)
   }
 }
 
+void bmHalPaletteStream(uint16_t first, uint16_t count, const uint16_t *pRows)
+{
+#if !BM_LIGHT_EXPERIMENTAL
+  (void)first;
+  (void)count;
+  (void)pRows;
+#else
+  bool on = pRows != NULL && count != 0 && first + count <= 256;
+  if (on) initInterrupts();   // (off: like a line table, without starting the interrupts)
+  uint16_t ime = GBA_REG_IME;
+  GBA_REG_IME = 0;
+  bm_hal_stream.next.pRows = on ? pRows : NULL;
+  bm_hal_stream.next.first = first;
+  bm_hal_stream.next.count = count;
+  GBA_REG_IME = ime;
+#endif
+}
+
 void bmHalLineTableSet(uint32_t slot, uint16_t reg, const uint16_t *pValues)
 {
-  if (slot != 0)
+  if (slot >= BM_HAL_LINE_TABLES)
   {
     return;
   }
+  LineSlot *pNext = &bm_hal_lines.next[slot];
   if (pValues == NULL || reg >= BM_PPU_REG_SIZE)
   {
-    s_lineReg = 0xFFFF;
-    GBA_REG_DMA0CNT_H = 0;
+    // Off from the next vertical blank on (the H-blank interrupt then stops in bmHalVideoWaitVBlank).
+    uint16_t ime = GBA_REG_IME;
+    GBA_REG_IME = 0;
+    pNext->pReg = NULL;
+    pNext->pValues = NULL;
+    GBA_REG_IME = ime;
     return;
   }
+  initInterrupts();
+  // A table set earlier this frame and not shown yet is dropped first: a vertical blank while
+  // this one is written shows the current one again, and the buffer not shown stays free.
+  uint16_t ime = GBA_REG_IME;
+  GBA_REG_IME = 0;
+  *pNext = bm_hal_lines.shown[slot];
+  GBA_REG_IME = ime;
+  uint16_t(*pBuffers)[GBA_SCREEN_HEIGHT + 1] = slot == 2 ? bm_hal_line_values_irq : s_lineValuesDma[slot];
+  uint16_t *pTo = bm_hal_lines.shown[slot].pValues == pBuffers[0] ? pBuffers[1] : pBuffers[0];
   for (uint32_t y = 0; y < GBA_SCREEN_HEIGHT; y++)
   {
-    s_lineValues[y] = pValues[y];
+    pTo[y] = pValues[y];
   }
-  s_lineValues[GBA_SCREEN_HEIGHT] = pValues[GBA_SCREEN_HEIGHT - 1];
-  s_lineReg = reg;
+  pTo[GBA_SCREEN_HEIGHT] = pValues[GBA_SCREEN_HEIGHT - 1];
+  ime = GBA_REG_IME;
+  GBA_REG_IME = 0;
+  pNext->pReg = &GBA_REG16(reg);
+  pNext->pValues = pTo;
+  GBA_REG_IME = ime;
+  if (slot == 2)
+  {
+    GBA_REG_DISPSTAT |= GBA_DISPSTAT_HBLANK_IRQ;
+    GBA_REG_IE |= GBA_IRQ_HBLANK;
+  }
 }
 
 uint16_t bmHalInputKeys(void)

@@ -1,0 +1,311 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sprite version="1" image="mitsuki_legs.png" normal="mitsuki_legs_n.png">
+ <hitbox x="-5" y="-30" w="10" h="30" />
+ <frame x="0" y="0" w="11" h="31" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="11" y="0" w="11" h="31" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="22" y="0" w="18" h="31" ax="9" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="40" y="0" w="14" h="32" ax="8" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="54" y="0" w="18" h="31" ax="10" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="72" y="0" w="14" h="31" ax="8" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="86" y="0" w="12" h="30" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="98" y="0" w="21" h="32" ax="12" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="119" y="0" w="17" h="32" ax="9" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="136" y="0" w="17" h="32" ax="8" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="153" y="0" w="25" h="32" ax="20" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="178" y="0" w="26" h="30" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="204" y="0" w="20" h="30" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="224" y="0" w="13" h="40" ax="8" ay="37">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="237" y="0" w="13" h="39" ax="9" ay="36">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="0" y="40" w="13" h="36" ax="7" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="13" y="40" w="13" h="38" ax="7" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="26" y="40" w="14" h="34" ax="7" ay="26">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="40" y="40" w="24" h="28" ax="7" ay="25">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="64" y="40" w="24" h="31" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="88" y="40" w="20" h="32" ax="6" ay="29">
+  <box kind="hit" name="blade" x="3" y="-30" w="11" h="10" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="108" y="40" w="13" h="37" ax="8" ay="34">
+  <box kind="hit" name="blade" x="-8" y="-36" w="7" h="13" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="121" y="40" w="27" h="32" ax="22" ay="29">
+  <box kind="hit" name="blade" x="-22" y="-28" w="15" h="8" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="148" y="40" w="22" h="30" ax="7" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="170" y="40" w="23" h="30" ax="7" ay="29">
+  <box kind="hit" name="blade" x="3" y="-15" w="13" h="12" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="193" y="40" w="13" h="36" ax="7" ay="29">
+  <box kind="hit" name="blade" x="-4" y="-12" w="4" h="17" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="206" y="40" w="26" h="30" ax="20" ay="29">
+  <box kind="hit" name="blade" x="-20" y="-16" w="14" h="10" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="0" y="78" w="28" h="30" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="28" y="78" w="17" h="31" ax="7" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="45" y="78" w="14" h="32" ax="4" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="59" y="78" w="17" h="30" ax="7" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="76" y="78" w="14" h="32" ax="4" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="90" y="78" w="11" h="32" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="101" y="78" w="11" h="32" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="112" y="78" w="11" h="32" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="123" y="78" w="12" h="32" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="135" y="78" w="12" h="32" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="147" y="78" w="12" h="32" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="159" y="78" w="11" h="32" ax="6" ay="29">
+  <point name="hand" x="3" y="-12" angle="32" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="170" y="78" w="11" h="32" ax="6" ay="29">
+  <point name="hand" x="1" y="-10" angle="48" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="181" y="78" w="11" h="32" ax="6" ay="29">
+  <point name="hand" x="-2" y="-10" angle="64" />
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="192" y="78" w="11" h="27" ax="5" ay="31">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="203" y="78" w="12" h="27" ax="5" ay="31">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="215" y="78" w="39" h="12" ax="35" ay="24">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="0" y="110" w="39" h="13" ax="35" ay="25">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="117" y="110" w="22" h="24" ax="17" ay="37">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="161" y="110" w="10" h="27" ax="5" ay="32">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="171" y="110" w="12" h="32" ax="5" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="183" y="110" w="14" h="32" ax="5" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="197" y="110" w="14" h="31" ax="5" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="211" y="110" w="14" h="32" ax="8" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="225" y="110" w="15" h="31" ax="9" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="240" y="110" w="12" h="26" ax="6" ay="30">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="0" y="142" w="14" h="30" ax="6" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="14" y="142" w="14" h="32" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="28" y="142" w="15" h="31" ax="5" ay="28">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="43" y="142" w="11" h="25" ax="6" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <frame x="54" y="142" w="10" h="25" ax="5" ay="29">
+  <point name="waist" x="0" y="-13" />
+ </frame>
+ <palette name="steel">
+  <swap from="#1e203e" to="#404656" />
+  <swap from="#343a68" to="#6e768a" />
+  <swap from="#54609c" to="#a4acbe" />
+ </palette>
+ <animation name="idle" loop="1">
+  <step frame="0" duration="40" />
+  <step frame="1" duration="40" />
+ </animation>
+ <animation name="run" loop="1">
+  <step frame="2" duration="6" />
+  <step frame="3" duration="6" />
+  <step frame="4" duration="6" />
+  <step frame="5" duration="6" />
+ </animation>
+ <animation name="jump" loop="0">
+  <step frame="6" duration="1" />
+ </animation>
+ <animation name="fall" loop="0">
+  <step frame="7" duration="1" />
+ </animation>
+ <animation name="climb" loop="1">
+  <step frame="8" duration="10" />
+  <step frame="9" duration="10" />
+ </animation>
+ <animation name="slash" loop="0">
+  <step frame="10" duration="4" />
+  <step frame="11" duration="4" />
+  <step frame="12" duration="8" />
+ </animation>
+ <animation name="thrust_up" loop="0">
+  <step frame="13" duration="4" />
+  <step frame="14" duration="10" />
+ </animation>
+ <animation name="thrust_down" loop="0">
+  <step frame="15" duration="4" />
+  <step frame="16" duration="14" />
+ </animation>
+ <animation name="slash_low" loop="0">
+  <step frame="17" duration="4" />
+  <step frame="18" duration="10" />
+ </animation>
+ <animation name="slash_up" loop="0">
+  <step frame="19" duration="4" />
+  <step frame="20" duration="3" />
+  <step frame="21" duration="3" />
+  <step frame="22" duration="4" />
+ </animation>
+ <animation name="slash_down" loop="0">
+  <step frame="23" duration="4" />
+  <step frame="24" duration="3" />
+  <step frame="25" duration="3" />
+  <step frame="26" duration="8" />
+ </animation>
+ <animation name="thrust" loop="0">
+  <step frame="17" duration="4" />
+  <step frame="27" duration="10" />
+ </animation>
+ <animation name="push" loop="1">
+  <step frame="28" duration="10" />
+  <step frame="29" duration="10" />
+  <step frame="30" duration="10" />
+  <step frame="31" duration="10" />
+ </animation>
+ <animation name="aim" loop="0" directions="9" from="192" to="64">
+  <step frame="32" duration="1" />
+  <step frame="33" duration="1" />
+  <step frame="34" duration="1" />
+  <step frame="35" duration="1" />
+  <step frame="36" duration="1" />
+  <step frame="37" duration="1" />
+  <step frame="38" duration="1" />
+  <step frame="39" duration="1" />
+  <step frame="40" duration="1" />
+ </animation>
+ <animation name="sit" loop="1">
+  <step frame="41" duration="60" />
+  <step frame="42" duration="60" />
+ </animation>
+ <animation name="sleep" loop="1">
+  <step frame="43" duration="70" />
+  <step frame="44" duration="70" />
+ </animation>
+ <animation name="ring" loop="1">
+  <step frame="43" duration="3" />
+  <step frame="43" duration="3" />
+ </animation>
+ <animation name="call" loop="1">
+  <step frame="45" duration="50" />
+  <step frame="45" duration="50" />
+ </animation>
+ <animation name="wake" loop="0">
+  <step frame="46" duration="1" />
+ </animation>
+ <animation name="flip" loop="0">
+  <step frame="47" duration="1" />
+ </animation>
+ <animation name="hug" loop="1">
+  <step frame="54" duration="28" />
+  <step frame="48" duration="16" />
+  <step frame="55" duration="28" />
+  <step frame="48" duration="16" />
+ </animation>
+ <animation name="pat" loop="1">
+  <step frame="49" duration="14" />
+  <step frame="48" duration="10" />
+ </animation>
+ <animation name="lead" loop="1">
+  <step frame="50" duration="10" />
+  <step frame="51" duration="10" />
+ </animation>
+ <animation name="sit_hand" loop="1">
+  <step frame="52" duration="60" />
+ </animation>
+ <animation name="sit_leaned" loop="1">
+  <step frame="56" duration="60" />
+ </animation>
+ <animation name="caress" loop="1">
+  <step frame="57" duration="24" />
+  <step frame="57" duration="24" />
+ </animation>
+ <animation name="reach_out" loop="0">
+  <step frame="53" duration="1" />
+ </animation>
+</sprite>

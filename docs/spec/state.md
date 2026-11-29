@@ -86,11 +86,49 @@ In serialisation order. Count is the array length.
 | `player.coyote` | u8 |  | snapshot |
 | `player.jumpBuffer` | u8 |  | snapshot |
 | `player.dropThrough` | u8 |  | snapshot |
+| `player.flipped` | bool |  | snapshot link |
+| `player.airJumpsLeft` | u8 |  | snapshot |
+| `player.wallSide` | s8 |  | snapshot |
 | `player.safeX` | s32 |  | save |
 | `player.safeY` | s32 |  | save |
 | `frame` | u32 |  | snapshot |
 | `keysPrevious` | u16 |  | snapshot |
 | `hurtTimer` | u16 |  | snapshot |
+| `lockTimer` | u16 |  | snapshot |
+| `animHeld` | u8 |  | snapshot |
+| `health` | s16 |  | save link |
+| `mana` | s16 |  | save link |
+| `speedPercent` | s16 |  | snapshot |
+| `resists` | u8 | 4 | snapshot |
+| `returnPending` | u8 |  | snapshot |
+| `hitStop` | u8 |  | snapshot |
+| `lockGround`, `lockAir` | u8 |  | snapshot |
+| `pickupSound` | u8 |  | snapshot |
+| `doorSeq`, `doorTimer`, `doorArrive`, `doorArriveTimer` | u8 |  | snapshot |
+| `cmdDirs` | u8 | 8 | snapshot |
+| `cmdTimes` | u16 | 8 | snapshot |
+| `cmdHead`, `cmdCount` | u8 |  | snapshot |
+| `cmdLast` | u32 |  | snapshot |
+| `cmdDone` | u16 |  | snapshot |
+| `fxKind` | u8 |  | snapshot |
+| `fxA`, `fxB` | s16 |  | snapshot |
+| `teleTimer` | u8 |  | snapshot |
+| `teleRoom` | u32 |  | snapshot |
+| `teleX`, `teleY` | s16 |  | snapshot |
+| `fxApplied` | u8 |  | transient |
+| `noticeKey` | u32 |  | snapshot |
+| `noticeTitled` | u8 |  | snapshot |
+| `noticeText` | u16 |  | snapshot |
+| `noticeCount` | u8 |  | snapshot |
+| `noticeTimer` | u16 |  | snapshot |
+| `mapExplored` | u8 | 64 | save, link |
+| `mapRevealed` | u8 | 8 | save, link |
+| `savedRoom` | u32 |  | save |
+| `savedX`, `savedY` | s32 |  | save |
+| `dialogue` | u8 |  | snapshot |
+| `dialogueSpeaker`, `dialogueLine` | u16 |  | snapshot |
+| `dialoguePortrait`, `dialogueVoice` | u16 |  | snapshot |
+| `dialogueShown`, `dialogueLength` | u8 |  | snapshot |
 | `doorCooldown` | u16 |  | snapshot |
 | `saveCooldown` | u16 |  | transient |
 | `deaths` | u32 |  | save |
@@ -118,15 +156,73 @@ In serialisation order. Count is the array length.
 | `actors.animFinished` | u8 | 8 | snapshot |
 | `actors.animStep` | u16 | 8 | snapshot |
 | `actors.animTimer` | u16 | 8 | snapshot |
+| `actors.health` | s32 | 8 | snapshot |
+| `actors.team` | u8 | 8 | snapshot |
+| `actors.invulnerable` | u8 | 8 | snapshot |
+| `actors.affinity` | u8 | 8 | snapshot |
+| `actors.knock` | fix | 8 | snapshot |
+| `actors.steady` | u8 | 8 | snapshot |
+| `actors.spawned`, `actors.gone` | u8 | 8 each | snapshot |
+| `actors.vx`, `actors.vy`, `actors.fall` | fix | 8 each | snapshot |
+| `actors.life` | u16 | 8 | snapshot |
+| `actors.madeBy`, `actors.madeBySlot` | u8 | 8 each | snapshot |
 | `actors.seed` | u32 |  | snapshot |
 | `actors.storeCount` | u8 |  | save |
 | `actors.storeKey` | u32 | 16 | save |
 | `actors.storeValue` | s32 | 16 | save |
-| `actors.itemCount` | u8 |  | save |
-| `actors.items` | u32 | 4 | save |
+| `inventory.count` | u8 |  | save, link |
+| `inventory.key` | u32 | 64 | save, link |
+| `inventory.amount` | u8 | 64 | save, link |
+| `inventory.equipped` | u32 | 8 | save, link |
+| `inventory.quick` | u32 | 4 | save, link |
+| `inventory.statBase` | s16 | 16 | save, link |
+| `inventory.statBonus` | s16 | 16 | snapshot |
+| `attachments.classKey` | u32 | 16 | snapshot |
+| `attachments.state`, `attachments.wait` | u8 | 16 each | snapshot |
+| `attachments.pc`, `attachments.timer` | u16 | 16 each | snapshot |
+| `attachments.fields` | s32 | 128 | snapshot |
+| `attachments.lifetime` | u16 | 16 | snapshot |
+| `attachments.statOf` | u8 | 64 | snapshot |
+| `attachments.statAdded` | s16 | 64 | snapshot |
+| `attachments.abilityKey` | u32 | 4 | snapshot |
+| `hits.source`, `hits.slot` | u8 | 8 each | snapshot |
+| `hits.name` | u16 | 8 | snapshot |
+| `hits.damage` | s16 | 8 | snapshot |
+| `hits.element`, `hits.anim` | u8 | 8 each | snapshot |
+| `hits.frames` | u16 | 8 | snapshot |
+| `hits.reach` | s16 | 8 | snapshot |
+| `hits.aim` | u8 | 8 | snapshot |
+| `hits.aimNext` | u8 | 9 | snapshot |
+| `hits.flags`, `hits.multi`, `hits.multiCount`, `hits.stop` | u8 | 8 each | snapshot |
+| `hits.knockX`, `hits.knockY` | fix | 8 each | snapshot |
+| `hits.nextFlags`, `hits.nextMulti`, `hits.nextStop` | u8 | 9 each | snapshot |
+| `hits.nextKnockX`, `hits.nextKnockY` | fix | 9 each | snapshot |
+| `hits.struck` | u16 | 8 | snapshot |
+| `screens.count` | u8 |  | snapshot |
+| `screens.classKey` | u32 | 4 | snapshot |
+| `screens.state`, `screens.wait` | u8 | 4 each | snapshot |
+| `screens.pc`, `screens.timer` | u16 | 4 each | snapshot |
+| `screens.fields` | s32 | 32 | snapshot |
+| `screens.repeat` | u8 |  | transient |
 
-Sizes with this table: a save game is 183 bytes of payload, a link transfer 23, a snapshot
-678 (682 with the autopilot); each plus the 16-byte header.
+Sizes with this table: a save game is 655 bytes of payload, a link transfer 501, a snapshot
+2915 (2921 with the autopilot); each plus the 16-byte header. The buffers for a snapshot and a
+pushed state hold 3328 bytes (in a multiboot image they are in IWRAM, which has no more to
+give: a larger state needs fields made smaller first). Attachment slots 0 to 11 are the
+player's (8 to 11 the abilities', in `abilityKey` the record each holds), 12 to 15 the room's. A snapshot is larger than one
+link packet: `STATE_DATA` and `STATE_PUT` carry it in parts ([link-protocol.md](link-protocol.md)).
+
+The inventory ([data-format.md](data-format.md), `src/world/inventory.h`): `count` entries in
+the order their kinds were first given, each a key (the FNV-1a hash of a record's or item's
+name) and an amount from 1 to 255; an entry that reaches 0 is removed and the ones behind it
+move up. `equipped` and `quick` hold keys (0 none): the equipment and quick slots;
+`statBase` holds the player's own stat values, numbered by an enum the game declares,
+`statBonus` what attachments add. What equipment adds (`statEquip`, data-format.md §6) is not
+in the state: it is worked out again after a load.
+
+The world map ([world-format.md](world-format.md) §4): `mapExplored` has a bit per cell of the
+map (bit `cell % 8` of byte `cell / 8`, cells numbered as in the `WRLD` chunk), set when the
+player has been in it; `mapRevealed` a bit per room of the map, set by `map_reveal`.
 
 `actors.fields` holds 8 values per scripted object, object 0 first. The meaning of the
 fields is in [runtime-core.md](runtime-core.md).
@@ -147,24 +243,55 @@ beginning.
 
 ## 6. Uses
 
-- **Save game**: block `game` only, mask `save`, at offset 0 of the save memory (512 bytes are
-  read). Loading one also sets `vx` and `vy` to 0 and starts the scripted objects fresh.
+- **Save game**: block `game` only, mask `save`, at offset 0 of the save memory (1024 bytes
+  are read). Loading one also sets `vx` and `vy` to 0 and starts the scripted objects fresh.
 - **Snapshot**: all blocks, mask `snapshot`: save states, the editor, the input sync
   ([link-protocol.md](link-protocol.md) §10).
 - **Link**: all blocks, mask `link`: GBA to GBA ([link-protocol.md](link-protocol.md) §9).
   Note what it leaves out: the scripted objects, the random seed, the frame counter and the
   timers are `snapshot` only. The receiving device gets the room and the player; its scripted
   objects keep the state they had if they fit the room it ends up in, and start fresh
-  otherwise. A transfer after which both devices must stay identical needs
+  otherwise. The inventory goes along. A transfer after which both devices must stay identical needs
   a snapshot.
 - **State checksum** in the input sync: the CRC-32 of the whole serialised snapshot (header
   included) of block `game` alone.
 
-## 7. Planned, not built
+## 7. Save games across versions
+
+A save game written by an earlier version of the runtime (another schema hash) is loaded if
+the pack knows that version's layout:
+
+- **The history.** A text file of the project (`save.bmschema`, an asset like any other)
+  lists layouts: `schema 0x<hash> "<label>"`, then one line per field the save game holds,
+  in its order (`game.player.x fix 1`: block and field name, type, count), then `end`.
+  `rename old new` says a field has another name now. `bmschema --add save.bmschema
+  "<label>"` adds the layout of the engine it is built with (before a release, and whenever a
+  version whose saves should keep loading is published); the test level's history holds the
+  tag `milestone-gba-hardware` and the two versions that went out on `develop` before the
+  layout last changed.
+- **`MIGR`** (pack-format.md §3): the cooker writes the history as `u16` layouts, `u16` 0,
+  then per layout `u32` schema hash, `u16` fields, `u8` flag mask (1: save), `u8` 0, and per
+  field `u32` FNV-1a of `block.field` under its name of today, `u8` type, `u8` 0, `u16`
+  count.
+- **Loading** (`bmGameReadSaveGame`): the save's schema hash is today's: read as always.
+  Else, if `MIGR` has a layout with that hash: header and CRC are checked as always, then each
+  of its fields is read in turn; a field of today's save fields with the same name gets the
+  value, converted to its type (`s8` and `s16` sign-extended, `bool` true for anything not 0),
+  as many elements as both have; the others keep what a fresh start gave them (a field added
+  since: its start value); a field gone since is passed over. Else the save game is refused
+  and left as it is (a newer version's, or one the history lacks).
+- The next save writes today's layout.
+
+`tests/data/save_*.bin` are save games written by those three versions' engines at the first
+room's save point; the tests load them.
+
+## 8. Planned, not built
 
 - A schema chunk (`SCHM`) written by the cooker, and layouts generated from it.
 - State of scripted objects per class instead of fixed arrays of 8.
-- Migration between schema versions: a state of another schema is refused.
+- Migration of snapshots and link states (only save games are migrated), migrations written
+  by hand beyond renames, the save header's schema number, content build and runtime version
+  (versioning.md §7).
 - Save slots, a profile field and compression in the save game.
 - The state map in the editor shows the table with sizes and totals; it does not show values
   of a running game.

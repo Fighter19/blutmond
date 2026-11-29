@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sprite version="1" image="snowman.png" normal="snowman_n.png">
+ <hitbox x="-10" y="-42" w="20" h="42" />
+ <frame x="0" y="0" w="19" h="34" ax="9" ay="31" />
+ <frame x="19" y="0" w="19" h="34" ax="9" ay="31" />
+ <frame x="38" y="0" w="19" h="34" ax="9" ay="31" />
+ <frame x="57" y="0" w="19" h="34" ax="9" ay="31">
+  <box kind="hurt" x="-16" y="-74" w="32" h="74" />
+ </frame>
+ <frame x="76" y="0" w="24" h="34" ax="15" ay="31">
+  <box kind="hurt" x="-16" y="-74" w="32" h="74" />
+ </frame>
+ <frame x="100" y="0" w="19" h="34" ax="9" ay="31">
+  <box kind="hurt" x="-16" y="-74" w="32" h="74" />
+  <box kind="hit" name="snow" x="-18" y="-66" w="36" h="68" />
+ </frame>
+ <frame x="119" y="0" w="19" h="34" ax="9" ay="31">
+  <box kind="hurt" x="-16" y="-74" w="32" h="74" />
+ </frame>
+ <frame x="138" y="0" w="12" h="12" ax="6" ay="9">
+  <box kind="hit" name="dust" x="-6" y="-11" w="12" h="12" />
+ </frame>
+ <frame x="150" y="0" w="12" h="14" ax="6" ay="9">
+  <box kind="hit" name="dust" x="-6" y="-11" w="12" h="12" />
+ </frame>
+ <frame x="162" y="0" w="15" h="15" ax="7" ay="9">
+  <box kind="hit" name="ice" x="-7" y="-11" w="15" h="11" />
+ </frame>
+ <frame x="177" y="0" w="13" h="15" ax="7" ay="9">
+  <box kind="hit" name="ice" x="-7" y="-11" w="13" h="10" />
+ </frame>
+ <frame x="190" y="0" w="26" h="31" ax="13" ay="23">
+  <box kind="hit" name="ice" x="-13" y="-18" w="26" h="24" />
+ </frame>
+ <frame x="216" y="0" w="26" h="48" ax="13" ay="40" />
+ <frame x="0" y="48" w="17" h="8" ax="11" ay="6">
+  <box kind="hit" name="ice" x="-11" y="-8" w="17" h="8" />
+ </frame>
+ <frame x="17" y="48" w="14" h="28" ax="7" ay="25" />
+ <frame x="31" y="48" w="14" h="28" ax="7" ay="25" />
+ <animation name="still" loop="1">
+  <step frame="0" duration="60" />
+ </animation>
+ <animation name="hold" loop="1">
+  <step frame="1" duration="60" />
+ </animation>
+ <animation name="happy" loop="1">
+  <step frame="2" duration="60" />
+ </animation>
+ <animation name="grow" loop="0">
+  <step frame="1" duration="10" />
+  <step frame="3" duration="10" />
+  <step frame="1" duration="8" />
+  <step frame="3" duration="8" />
+  <step frame="1" duration="6" />
+  <step frame="3" duration="60" />
+ </animation>
+ <animation name="idle" loop="1">
+  <step frame="3" duration="60" />
+ </animation>
+ <animation name="throw" loop="1">
+  <step frame="4" duration="60" />
+ </animation>
+ <animation name="jump" loop="1">
+  <step frame="5" duration="60" />
+ </animation>
+ <animation name="land" loop="1">
+  <step frame="3" duration="60" />
+ </animation>
+ <animation name="breath" loop="1">
+  <step frame="6" duration="60" />
+ </animation>
+ <animation name="roll" loop="1">
+  <step frame="7" duration="6" />
+  <step frame="8" duration="6" />
+ </animation>
+ <animation name="ripple" loop="1">
+  <step frame="9" duration="4" />
+  <step frame="10" duration="4" />
+ </animation>
+ <animation name="rise" loop="0">
+  <step frame="11" duration="6" />
+  <step frame="12" duration="60" />
+ </animation>
+ <animation name="block" loop="1">
+  <step frame="12" duration="60" />
+ </animation>
+ <animation name="icicle" loop="1">
+  <step frame="13" duration="60" />
+ </animation>
+ <animation name="shade" loop="1">
+  <step frame="14" duration="8" />
+  <step frame="15" duration="8" />
+ </animation>
+</sprite>

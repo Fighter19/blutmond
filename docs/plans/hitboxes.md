@@ -1,6 +1,37 @@
 # Plan: hit and hurt boxes
 
-Status: plan, nothing built. Milestone M17 in [../PLAN.md](../PLAN.md). Fills in what
+Status: step 1 built: boxes in the sprite file and in `SPRT` version 2
+([../spec/sprite-format.md](../spec/sprite-format.md)), read by the runtime
+(`bmSpriteSheetBoxes`); the Animation tab lists the boxes a frame has (its own and the
+sprite's it gets), adds, deletes and edits them by their numbers or with the mouse in the
+preview (select, move, resize at edges and corners, draw a new one), and moves a box between
+the frame and the whole sprite (its scope). Not yet: boxes on an animation, copying them to
+other frames, onion skin (section 7).
+Step 2 built ([../spec/runtime-core.md](../spec/runtime-core.md) §10, `src/world/hits.c`):
+`arm`, `disarm`, `hit_box`, teams, the decision step once a frame, the struck list,
+invulnerability, `hit(amount)` and `struck(amount)`; health for the player and objects. The
+bat's bite is an armed box now, the test level has a training dummy, and a `Jab` attachment
+(`tests/scripts/jab.ms`, in the test pack with wind only) strikes with a rectangle. Where it differs from sections 3 and 4: 8 hits at a
+time, not 16; the struck list is a bit per figure (every figure, not 6); `hit_box(reach,
+frames, damage)` is a rectangle ahead of the figure over its body's height (a script call
+takes at most 3 arguments), not one placed by numbers; events carry only the amount, not the
+target or the element; the damage rule is `max(1, damage)` for objects and `max(1, damage -
+Defence)` for the player, without elements; the
+player's hurt timer is their invulnerability, also against hazards. A first projectile (the
+moon bat's fireball) is an object made at run time that moves itself and arms its own hit box:
+not yet the engine movement, wall event, team inheritance and stretched test of step 4.
+Steps 3 and 4 built ([../spec/runtime-core.md](../spec/runtime-core.md) §10): the options
+come from `hit_option(#Pierce | #Multi | #Stop | #Reflect, n)` and `hit_knock(x, y)` called
+before `arm` or `hit_box` (a script call takes at most 3 arguments: no `arm(..., #Pierce)`);
+guard boxes block and send `blocked`/`guarded`; `#Multi` clears the struck list every n
+frames and leaves an object invulnerable only that long; hit stop holds the whole game still
+(not only the two figures); projectiles are objects the engine moves (`fly`, `fall`,
+`lifetime`, `wall()`), on their maker's team, their hits stretched back along their speed
+(at most 16 px a frame), turned around by `#Reflect`; `alive(#Class)` stands in for
+`max_alive`. Where it differs: the struck list is still a bit per figure; the moon bat's
+fireball still moves itself; no `aim_at`, `fly_angle` (layered-sprites.md step 4). The test
+pack with wind has the knight (a guard box), knives, a turret's bolt and a parry. Step 5 is
+open. Milestone M17 in [../PLAN.md](../PLAN.md). Fills in what
 [attachable-scripts.md](attachable-scripts.md) §6 only names ("hit boxes"), and is what the
 weapons and spells of [first-items.md](first-items.md) hit with.
 
@@ -42,7 +73,7 @@ the figure's facing:
 |---|---|
 | `hurt` | the figure can be hit here |
 | `hit` | this hits, while it is armed (section 3) |
-| `guard` | a hit that reaches this box first is blocked |
+| `guard` | filters the hurt boxes: a hit whose way from its origin to a hurt box crosses it is blocked |
 
 The box used for touching and for standing in the world stays what it is (`hitbox` in the
 sprite file; called the **body box** from here on). A frame without `hurt` boxes uses the
@@ -114,8 +145,15 @@ Once per game frame, after scripts and animations have run and before drawing:
    order:
    - no overlap between any of the hit's boxes and the figure's hurt or guard boxes: next;
    - the hit has already struck this figure (and is not `#Multi`): next;
-   - a guard box overlaps and the hit is not `#Pierce`: the figure gets `blocked(source)`,
-     the source gets `guarded(target)`, and the hit is spent for this figure;
+   - unless the hit is `#Pierce`, the guard boxes filter the hurt boxes: a hurt box the hit
+     overlaps counts only if the line from the hit's origin (the source's body middle; a
+     moving object's where it was at the start of the frame) to the middle of the overlap
+     crosses no guard box. No such hurt box, but a guard box or a guarded hurt box touched:
+     the figure gets `blocked(source)`, the source gets `guarded(target)`, and the hit is
+     spent for this figure;
+     a spark shows where it was stopped: the sprite `spark` of the pack, its first animation
+     once, in the middle of where the hit overlaps the guard box (or, where the guard box only
+     stood in the way, on its edge facing the origin); not state (`bmGameSpark`);
    - else the figure is struck: amount through the damage rule and the figure's `damage_in`
      filters ([first-items.md](first-items.md) §1), then `hit(amount, element)` to the
      figure and `struck(target, amount)` to the source.
