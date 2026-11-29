@@ -71,6 +71,10 @@ uint8_t bmShapeHeight(uint8_t cellByte0, int32_t lx)
 
 static int32_t floorDiv(int32_t v, int32_t d)
 {
+  // The cell sizes there are. A shift rounds down for negative values too, and none of the
+  // processors this runs on has a division instruction.
+  if (d == 16) return v >> 4;
+  if (d == 8) return v >> 3;
   return v >= 0 ? v / d : -((-v + d - 1) / d);
 }
 
