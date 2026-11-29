@@ -460,6 +460,19 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
   {
     s->tileBase = g->sheetTile[sheet];
   }
+  // A bank with the very same colours (sprites cooked to share a palette: profile snes) is
+  // this sheet's too: it is drawn with it, the bank stays the other's.
+  if (palette == 0 && s->paletteCount == 1)
+    for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+    {
+      if (g->bankSheet[b] == 0xFF || g->bankPalette[b] != 0) continue;
+      const BmSpriteSheet *o = &g->sheets[g->bankSheet[b]];
+      if (o->paletteCount == 1 && (o->pPalette == s->pPalette || memcmp(o->pPalette, s->pPalette, 32) == 0))
+      {
+        s->bank = b;
+        return (int8_t)b;
+      }
+    }
   // A free bank; with none, one with another palette of the sheet will do.
   int8_t bank = -1;
   for (uint8_t b = 0; b < BM_GAME_BANKS && bank < 0; b++)

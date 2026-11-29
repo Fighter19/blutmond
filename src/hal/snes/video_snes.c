@@ -545,11 +545,35 @@ static BmResult uiTiles(uint16_t tileIndex, const uint8_t *p, uint32_t size)
     for (uint8_t i = 0; i < 32; i++) used |= (uint16_t)(1u << (p[i] & 15) | 1u << (p[i] >> 4));
     uint8_t pal = uiPalette(used);
     s_uiTilePalette[tileIndex] = pal;
+    // Each colour to its slot in the palette; one the palette lacks to the slot nearest to it
+    // in colour.
     uint8_t look[16];
-    memset(look, 1, sizeof(look));
     look[0] = 0;
-    for (uint8_t k = 0; k < 3; k++)
-      if (s_uiSlot[pal][k] != 0) look[s_uiSlot[pal][k]] = (uint8_t)(k + 1);
+    for (uint8_t c = 1; c < 16; c++)
+    {
+      if (!(used & (1u << c))) continue;
+      uint16_t want = s_uiColour[c];
+      uint8_t best = 1;
+      uint16_t bestDistance = 0xFFFF;
+      for (uint8_t k = 0; k < 3; k++)
+      {
+        uint8_t slotColour = s_uiSlot[pal][k];
+        if (slotColour == 0) continue;
+        if (slotColour == c)
+        {
+          best = (uint8_t)(k + 1);
+          break;
+        }
+        uint16_t have = s_uiColour[slotColour], d = 0;
+        for (uint8_t shift = 0; shift < 15; shift += 5)
+        {
+          int16_t e = (int16_t)((want >> shift) & 31) - (int16_t)((have >> shift) & 31);
+          d = (uint16_t)(d + (uint16_t)(e * e));
+        }
+        if (d < bestDistance) bestDistance = d, best = (uint8_t)(k + 1);
+      }
+      look[c] = best;
+    }
     uint8_t tile[16];
     for (uint8_t y = 0; y < 8; y++)
     {

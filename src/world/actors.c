@@ -1309,11 +1309,10 @@ static void applyProperties(BmGame *g, uint8_t i, BmVmInstance *inst)
     uint8_t type, flags;
     bmVmClassField(m, inst->classIndex, f, &nameId, &type, &flags, NULL);
     if (!(flags & BM_SCRIPT_FIELD_EDITABLE)) continue;
-    const char *name = bmPackString(g->pPack, nameId);
-    for (uint16_t p = 0; name != NULL && p < o->propertyCount; p++)
+    // (The pack's strings are each in its table once: the same name is the same id.)
+    for (uint16_t p = 0; p < o->propertyCount; p++)
     {
-      const char *key = bmPackString(g->pPack, bmRead16(o->pProperties + p * 4));
-      if (key == NULL || strcmp(key, name) != 0) continue;
+      if (bmRead16(o->pProperties + p * 4) != nameId) continue;
       uint16_t valueId = bmRead16(o->pProperties + p * 4 + 2);
       const char *value = bmPackString(g->pPack, valueId);
       if (value == NULL) break;
@@ -2053,15 +2052,24 @@ static int16_t attachmentClass(const BmGame *g, uint32_t key)
   return key != 0 ? (int16_t)findClass(g, BM_SCRIPT_KIND_ATTACHMENT, NULL, key) : -1;
 }
 
-static uint16_t findString(const BmPack *pPack, const char *text)
+// The string ids of `count` texts (BM_VM_NONE: not in the pack), in one pass over the pack's
+// strings: a string is compared only with the texts of its first letter (with a pass per text
+// and every string compared, a SNES took a quarter of a second for the buttons' names).
+static void findStrings(const BmPack *pPack, const char *const *pTexts, uint8_t count, uint16_t *pIds)
 {
-  for (uint32_t id = 0; id < 0xFFFF; id++)
+  uint8_t left = count;
+  for (uint8_t k = 0; k < count; k++) pIds[k] = BM_VM_NONE;
+  for (uint32_t id = 0; id < 0xFFFF && left != 0; id++)
   {
     const char *s = bmPackString(pPack, (uint16_t)id);
     if (s == NULL) break;
-    if (strcmp(s, text) == 0) return (uint16_t)id;
+    for (uint8_t k = 0; k < count; k++)
+      if (pIds[k] == BM_VM_NONE && pTexts[k][0] == s[0] && strcmp(s, pTexts[k]) == 0)
+      {
+        pIds[k] = (uint16_t)id;
+        left--;
+      }
   }
-  return BM_VM_NONE;
 }
 
 static void loadSlot(const BmAttachments *t, uint8_t slot, uint16_t classInModule, BmVmInstance *inst)
@@ -2189,10 +2197,10 @@ static void findButtonNames(BmGame *g)
     BM_ATTACH_BUTTONS(X)
 #undef X
   };
-  for (uint8_t b = 0; b < sizeof(names) / sizeof(names[0]); b++) t->buttonName[b] = findString(g->pPack, names[b]);
+  findStrings(g->pPack, names, (uint8_t)(sizeof(names) / sizeof(names[0])), t->buttonName);
   // And the names a screen's buttons have (screens.h).
   static const char *const screenNames[10] = { "Up", "Down", "Left", "Right", "A", "B", "Start", "Select", "L", "R" };
-  for (uint8_t b = 0; b < 10; b++) g->screens.buttonName[b] = findString(g->pPack, screenNames[b]);
+  findStrings(g->pPack, screenNames, 10, g->screens.buttonName);
 }
 
 // The room's own object (class "@room", written by the cooker from the map's properties).

@@ -51,6 +51,7 @@ std::optional<Profile> profileByName(const std::string &name)
     p.fourcc = BM_FOURCC('S', 'N', 'E', 'S');
     p.bgPaletteBanks = 7;
     p.firstBgBank = 1;
+    p.shareSpritePalettes = true;
     p.maxLayers4bpp = 2;
     p.tileFormat = TileFormat::SnesPlanar4bpp;
     p.mapFormat = MapFormat::Snes;
@@ -423,6 +424,7 @@ struct TileRef
 {
   uint16_t unique = 0;
   int flip = FLIP_NONE;
+  bool front = false;   // drawn in front of sprites (SNES map entries' priority bit): a foreground merged in
 };
 
 struct GraphicsLayer
@@ -519,6 +521,51 @@ std::string location(const tmx::Map &map, const tmx::Layer &layer, int x, int y)
 
 Bytes collisionChunk(const tmx::Map &map, Report &report);
 
+// The area's tile for `t` (with flips): found or added.
+static TileRef tileRefOf(const Tile &t, AreaWork &area, const std::string &where)
+{
+  TileRef ref;
+  if (isEmpty(t)) return ref;
+  for (int f = 0; f < 4; f++)
+  {
+    auto it = area.tileIndex.find(flipped(t, f));
+    if (it != area.tileIndex.end())
+    {
+      ref.unique = it->second;
+      ref.flip = f;
+      return ref;
+    }
+  }
+  ref.unique = uint16_t(area.uniqueTiles.size());
+  area.uniqueTiles.push_back(t);
+  area.tileIndex[t] = ref.unique;
+  area.firstUse.push_back(where);
+  return ref;
+}
+
+// A foreground layer painted over the room's main layer: where it has pixels, the main layer's
+// cell becomes the two together, in front of the sprites.
+static void mergeForeground(const GraphicsLayer &fg, RoomWork &room, AreaWork &area, const tmx::Map &map, const tmx::Layer &layer)
+{
+  GraphicsLayer *main = nullptr;
+  for (GraphicsLayer &g : room.layers)
+    if (g.role == ROLE_MAIN) main = &g;
+  if (main == nullptr || main->width8 != fg.width8 || main->height8 != fg.height8) return;
+  for (size_t i = 0; i < fg.cells.size(); i++)
+  {
+    const TileRef &f = fg.cells[i];
+    Tile top = flipped(area.uniqueTiles[f.unique], f.flip);
+    if (isEmpty(top)) continue;
+    TileRef &m = main->cells[i];
+    Tile t = flipped(area.uniqueTiles[m.unique], m.flip);
+    for (int p = 0; p < 64; p++)
+      if (top[size_t(p)] != TRANSPARENT) t[size_t(p)] = top[size_t(p)];
+    int cx = int(i % size_t(fg.width8)), cy = int(i / size_t(fg.width8));
+    m = tileRefOf(t, area, location(map, layer, cx * 8 / map.tileWidth, cy * 8 / map.tileHeight));
+    m.front = true;
+  }
+}
+
 // Cuts every graphics layer of a room into 8x8 tiles and deduplicates them (with flips)
 // against the area's tiles.
 void collectTiles(RoomWork &room, AreaWork &area, ColorConverter &colors, const Profile &profile, Report &report)
@@ -535,12 +582,27 @@ void collectTiles(RoomWork &room, AreaWork &area, ColorConverter &colors, const 
     else if (role == "foreground") roleId = ROLE_FOREGROUND;
     else continue;
 
+    // A foreground one background too many (the SNES has two of 16 colours, the UI the third):
+    // painted over the main layer, its cells in front of the sprites (mergeForeground).
+    bool merge = false;
     if (++layers4bpp > profile.maxLayers4bpp)
     {
-      report.warning("layer-dropped", map.path + " layer '" + layer.name + "'",
-                     "profile " + profile.name + " has " + std::to_string(profile.maxLayers4bpp) +
-                     " backgrounds with 16-colour tiles; this layer is left out (on SNES it could become a 4-colour layer)");
-      continue;
+      bool hasMain = false;
+      for (const GraphicsLayer &g : room.layers) hasMain |= g.role == ROLE_MAIN;
+      if (roleId == ROLE_FOREGROUND && hasMain && profile.mapFormat == MapFormat::Snes)
+      {
+        merge = true;
+        report.info("layer-merged", map.path + " layer '" + layer.name + "'",
+                    "profile " + profile.name + " has " + std::to_string(profile.maxLayers4bpp) +
+                        " backgrounds with 16-colour tiles: painted over the main layer, its cells in front of the sprites");
+      }
+      else
+      {
+        report.warning("layer-dropped", map.path + " layer '" + layer.name + "'",
+                       "profile " + profile.name + " has " + std::to_string(profile.maxLayers4bpp) +
+                       " backgrounds with 16-colour tiles; this layer is left out");
+        continue;
+      }
     }
 
     GraphicsLayer gl;
@@ -710,6 +772,11 @@ void collectTiles(RoomWork &room, AreaWork &area, ColorConverter &colors, const 
         }
       }
     }
+    if (merge)
+    {
+      mergeForeground(gl, room, area, map, layer);
+      continue;
+    }
     room.layers.push_back(std::move(gl));
   }
 }
@@ -863,7 +930,7 @@ Bytes mapChunk(const GraphicsLayer &gl, const AreaWork &area, const Profile &pro
     if (profile.mapFormat == MapFormat::Gba)
       b.u16(r.unique | (h ? 0x400u : 0) | (v ? 0x800u : 0) | (bank << 12));
     else
-      b.u16(r.unique | (bank << 10) | (h ? 0x4000u : 0) | (v ? 0x8000u : 0));
+      b.u16(r.unique | (bank << 10) | (r.front ? 0x2000u : 0) | (h ? 0x4000u : 0) | (v ? 0x8000u : 0));
   }
   return b;
 }
@@ -2101,6 +2168,72 @@ std::pair<Bytes, Bytes> buildLightLayer(const RoomWork &room, AreaWork &area, Re
 
 }  // namespace
 
+// Sprites that need little of a palette share one (profile snes: 8 sprite palettes, of which
+// the game gives out 5): those with one palette and no light, grouped greedily, the most
+// colourful first, each into the group it adds the fewest colours to, while a group stays within
+// 15. Their pixels are renumbered; every sprite of a group gets the group's palette, and the
+// runtime draws sprites of the same colours with one bank (game.c, sheetBank).
+static void shareSpritePalettes(std::vector<std::pair<sprite::Sprite, sprite::Cooked>> &sprites, Report &report)
+{
+  std::vector<size_t> order;
+  std::vector<std::vector<uint16_t>> used(sprites.size());   // each sprite's colours, in its slots' order
+  std::vector<std::vector<int>> slotOf(sprites.size());       // its colour slots that tiles use
+  for (size_t i = 0; i < sprites.size(); i++)
+  {
+    const sprite::Cooked &c = sprites[i].second;
+    if (!c.variants.empty() || !c.normals.empty() || c.palette.size() < 16) continue;
+    bool inUse[16] = {};
+    for (const auto &t : c.tiles)
+      for (uint8_t v : t) inUse[v & 15] = true;
+    for (int k = 1; k < 16; k++)
+      if (inUse[k])
+      {
+        used[i].push_back(c.palette[size_t(k)]);
+        slotOf[i].push_back(k);
+      }
+    order.push_back(i);
+  }
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return used[a].size() > used[b].size(); });
+  std::vector<std::vector<uint16_t>> groups;
+  std::vector<int> groupOf(sprites.size(), -1);
+  for (size_t i : order)
+  {
+    int best = -1;
+    size_t bestAdded = 99;
+    for (size_t g = 0; g < groups.size(); g++)
+    {
+      size_t added = 0;
+      for (uint16_t col : used[i]) added += std::find(groups[g].begin(), groups[g].end(), col) == groups[g].end();
+      if (groups[g].size() + added <= 15 && added < bestAdded) best = int(g), bestAdded = added;
+    }
+    if (best < 0)
+    {
+      groups.emplace_back();
+      best = int(groups.size() - 1);
+    }
+    for (uint16_t col : used[i])
+      if (std::find(groups[size_t(best)].begin(), groups[size_t(best)].end(), col) == groups[size_t(best)].end()) groups[size_t(best)].push_back(col);
+    groupOf[i] = best;
+  }
+  // Each member's pixels to the group's slots, and the group's palette.
+  for (size_t i : order)
+  {
+    sprite::Cooked &c = sprites[i].second;
+    const std::vector<uint16_t> &g = groups[size_t(groupOf[i])];
+    uint8_t to[16] = {};
+    for (size_t k = 0; k < slotOf[i].size(); k++)
+      to[slotOf[i][k]] = uint8_t(1 + (std::find(g.begin(), g.end(), used[i][k]) - g.begin()));
+    for (auto &t : c.tiles)
+      for (uint8_t &v : t) v = to[v & 15];
+    c.palette.assign(16, 0);
+    for (size_t k = 0; k < g.size(); k++) c.palette[k + 1] = g[k];
+  }
+  size_t shared = 0;
+  for (const auto &g : groups) shared += g.size();
+  report.info("sprite-palettes", "project", std::to_string(order.size()) + " sprites of one palette and no light share " +
+                                                std::to_string(groups.size()) + " palettes (" + std::to_string(shared) + " colours)");
+}
+
 std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &options, Report &report)
 {
   const Profile &profile = options.profile;
@@ -2376,6 +2509,9 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
   std::map<std::string, std::string> classSprites;           // a script class's sprite
   std::map<std::string, std::vector<std::string>> spritePoints, spritePalettes;   // for checking figures
   std::vector<std::pair<uint16_t, uint16_t>> spriteDirectory;   // each sprite's name (string id) and chunk
+  // Cooked first, written after: with few sprite palettes (the SNES has 8), sprites that need
+  // little of one share it (shareSpritePalettes).
+  std::vector<std::pair<sprite::Sprite, sprite::Cooked>> cookedSprites;
   for (const std::string &path : options.sprites)
   {
     try
@@ -2387,6 +2523,19 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
         continue;
       }
       sprite::Cooked cooked = sprite::cook(s, profile, report);
+      cookedSprites.emplace_back(std::move(s), std::move(cooked));
+    }
+    catch (const std::exception &e)
+    {
+      report.error("does-not-fit", path, e.what());
+    }
+  }
+  if (profile.shareSpritePalettes) shareSpritePalettes(cookedSprites, report);
+  for (auto &[s, cooked] : cookedSprites)
+  {
+    const std::string &path = s.path;
+    try
+    {
       std::vector<uint16_t> names;
       for (const sprite::Animation &a : s.animations) names.push_back(strings.id(a.name));
       Bytes b;

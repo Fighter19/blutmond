@@ -821,10 +821,11 @@ if(BM_PLATFORM STREQUAL "host")
     COMMAND bmcook --profile gba --report ${cooked}/test_room_gba.txt -o ${cooked}/test_room_gba.bmpk
       ${PROJECT_SOURCE_DIR}/assets/test_room/room.tmx)
   set_tests_properties(cook_test_room_gba PROPERTIES FIXTURES_SETUP test_room_pack)
+  # (Profile snes: two backgrounds of 16 colours; the foreground is painted over the main layer.)
   add_test(NAME cook_test_room_snes
     COMMAND bmcook --profile snes --report ${cooked}/test_room_snes.txt -o ${cooked}/test_room_snes.bmpk
       ${PROJECT_SOURCE_DIR}/assets/test_room/room.tmx)
-  set_tests_properties(cook_test_room_snes PROPERTIES PASS_REGULAR_EXPRESSION "layer-dropped.*foreground")
+  set_tests_properties(cook_test_room_snes PROPERTIES PASS_REGULAR_EXPRESSION "layer-merged.*foreground")
 
   # The test level, and its base (what the native-script images play, see BM_TEST_LEVEL_BASE_ASSETS).
   add_test(NAME cook_test_level

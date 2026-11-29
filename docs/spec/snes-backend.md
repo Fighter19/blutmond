@@ -79,9 +79,14 @@ Sprites are lit by the direction they face, as on the GBA.
   engine mixes samples for the GBA; the SNES needs a player for its sound processor.
 - The live link, the debugger: stubs.
 - **Puddles** reflect through a background of their own: not shown; the puddle is a dark hole.
-- The third background layer (4 colours on the SNES) and line scroll.
+- Line scroll. A room's third layer, a foreground, is painted over its main layer by the
+  cooker, its cells in front of the sprites (the SNES map entries' priority bit): the part of
+  the main layer in those cells is in front of the sprites too.
 - More than 5 sprite palettes in a room: the rest are not drawn (the engine no longer reloads
-  sprite memory every frame trying).
+  sprite memory every frame trying). The cooker lets sprites of one palette and no light share
+  palettes (15 sprites share 5 in the game), and the engine draws sprites of the same colours
+  with one bank.
+- The UI's mini-map has more colours than BG3's palettes hold: drawn with the nearest ones.
 
 ## 5. Checking the build
 
