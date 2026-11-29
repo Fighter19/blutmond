@@ -3,6 +3,7 @@
  * Copyright (C) 2025 Blutmond contributors
  */
 #include "actors.h"
+#include "selftest.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -656,6 +657,11 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     // A screen that opened another in this run draws no more (screens.h, runTop).
     if (i == BM_ACTORS_SCREEN && g->screens.count > g->screens.runTop) break;
     uiCall(g, api, args);
+    break;
+  case BM_SCRIPT_API_self_test:
+    // The engine's self test (selftest.h), its lines on the UI layer from (col, row).
+    if (i == BM_ACTORS_SCREEN && g->screens.count > g->screens.runTop) break;
+    *result = bmSelfTest(&g->ui, args[0], args[1]);
     break;
   case BM_SCRIPT_API_ui_cleared:
     *result = g->hudDirty;

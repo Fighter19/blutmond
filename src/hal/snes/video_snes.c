@@ -159,12 +159,33 @@ static void flushQueue(void)
   s_runs = 0;
 }
 
+// The line the picture is at (0 to 261, PAL 311; from 225 on the vertical blank).
+static uint16_t currentLine(void)
+{
+  (void)REG_SLHV;
+  uint16_t line = REG_OPVCT;
+  line = (uint16_t)(line | ((REG_OPVCT & 1) << 8));
+  (void)REG_STAT78;
+  return line;
+}
+
+// Waits for the next line to begin.
+static void nextLine(void)
+{
+  uint16_t line = currentLine();
+  while (currentLine() == line) {}
+}
+
 static void blank(void)
 {
   if (s_blanked) return;
   s_blanked = true;
   REG_HDMAEN = 0;
   REG_INIDISP = 0x80;
+  // Video memory takes writes from the next line on: on a console what is written in the rest
+  // of this one may be lost (emulators take it at once). The engine's self test checks it
+  // (bmHalSelfTest).
+  nextLine();
   REG_VMAIN = 0x80;
   flushQueue();
   flushColumns();
@@ -1232,4 +1253,109 @@ uint32_t bmVideoWaitFrame(void)
     if (line < 200 || line > bm_snes_vblank_last) bm_snes_vblank_last = line < 200 ? (uint16_t)(line + 262) : line;
   }
   return frame;
+}
+
+// --- Self test (hal.h: bmHalSelfTest) -------------------------------------------------------
+//
+// What a console may do differently from emulators. Video memory is tested at the end of
+// sprite memory (64 words, put back afterwards): written in the vertical blank; in the picture
+// right after the screen is switched off (as blank() did before it waited); and in the picture
+// from the next line on (as blank() does). Then palette memory.
+
+extern uint16_t bm_snes_cgram[256];   // (hal_snes.c)
+
+#define TEST_WORDS 64
+#define TEST_ADDRESS 0x7FC0u
+static uint16_t s_testSave[TEST_WORDS], s_testPattern[TEST_WORDS], s_testRead[TEST_WORDS];
+
+static void vramRead(uint16_t address, uint16_t *out, uint16_t n)
+{
+  REG_VMAIN = 0x80;
+  REG_VMADD = address;
+  // The read latch is filled as the address is set and again before each step: the first word
+  // comes twice (as bsnes has it), the second time left out.
+  for (uint16_t i = 0; i <= n; i++)
+  {
+    uint16_t lo = REG_RDVRAML;
+    uint16_t w = (uint16_t)(lo | (uint16_t)REG_RDVRAMH << 8);
+    if (i == 0) out[0] = w;
+    else if (i > 1) out[i - 1] = w;
+  }
+}
+
+// Mode 0: in the vertical blank; 1: in the picture, at once; 2: in the picture, a line later.
+// Returns how many words were not written.
+static int32_t testVram(uint8_t mode)
+{
+  for (uint16_t i = 0; i < TEST_WORDS; i++) s_testPattern[i] = (uint16_t)(0xA5C3u ^ (i * 0x1357u) ^ ((uint16_t)mode << 12));
+  // What the test reads and puts back it does with the screen off (it takes longer than a
+  // blank); only the write tested is in the blank or in the picture.
+  REG_HDMAEN = 0;
+  snes_wait_vblank();
+  REG_INIDISP = 0x80;
+  vramRead(TEST_ADDRESS, s_testSave, TEST_WORDS);
+  REG_INIDISP = 0x0F;
+  snes_wait_vblank();
+  if (mode == 0)
+  {
+    snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
+    REG_INIDISP = 0x80;
+  }
+  else
+  {
+    uint16_t line;
+    do line = currentLine(); while (line < 100 || line > 160);
+    REG_INIDISP = 0x80;
+    if (mode == 2) nextLine();
+    snes_vram_write(TEST_ADDRESS, s_testPattern, TEST_WORDS * 2);
+  }
+  vramRead(TEST_ADDRESS, s_testRead, TEST_WORDS);
+  int32_t bad = 0;
+  for (uint16_t i = 0; i < TEST_WORDS; i++) bad += s_testRead[i] != s_testPattern[i];
+  snes_vram_write(TEST_ADDRESS, s_testSave, TEST_WORDS * 2);
+  snes_wait_vblank();
+  if (!s_blanked)
+  {
+    REG_INIDISP = 0x00;
+    startHdma();
+  }
+  return bad;
+}
+
+// Palette memory: a sprite colour written and read back in the vertical blank (put back).
+static int32_t testCgram(void)
+{
+  int32_t bad = 0;
+  snes_wait_vblank();
+  REG_INIDISP = 0x80;
+  for (uint8_t k = 0; k < 4; k++)
+  {
+    uint8_t index = (uint8_t)(200 + k);
+    uint16_t want = (uint16_t)(0x1234u * (k + 1) & 0x7FFF);
+    REG_CGADD = index;
+    REG_CGDATA = (uint8_t)want;
+    REG_CGDATA = (uint8_t)(want >> 8);
+    REG_CGADD = index;
+    uint16_t lo = REG_RDCGRAM;
+    uint16_t got = (uint16_t)((lo | (uint16_t)REG_RDCGRAM << 8) & 0x7FFF);
+    bad += got != want;
+    REG_CGADD = index;
+    REG_CGDATA = (uint8_t)bm_snes_cgram[index];
+    REG_CGDATA = (uint8_t)(bm_snes_cgram[index] >> 8);
+  }
+  snes_wait_vblank();
+  if (!s_blanked) REG_INIDISP = 0x00;
+  return bad;
+}
+
+bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
+{
+  switch (index)
+  {
+  case 0: *pName = "VRAM in vblank"; *pFailed = testVram(0); return true;
+  case 1: *pName = "VRAM blank, at once"; *pFailed = testVram(1); return true;
+  case 2: *pName = "VRAM blank, a line on"; *pFailed = testVram(2); return true;
+  case 3: *pName = "CGRAM"; *pFailed = testCgram(); return true;
+  default: return false;
+  }
 }

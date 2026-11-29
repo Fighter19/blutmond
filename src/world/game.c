@@ -489,6 +489,22 @@ static int8_t sheetBankTry(BmGame *g, int8_t sheet, uint8_t palette)
   bool stale = false;
   for (uint8_t k = 0; k < n; k++) stale |= drawnAgo(g, pairSheet[k]) > 1;
   if (!stale && g->sheetTile[sheet] != BM_GAME_NO_TILES) return bank;
+  // Its tiles do not fit: all of sprite memory is given out anew only if the sheets drawn this
+  // frame or the last and this one fit in it then. Else it stays missing (counted): forgetting
+  // would bring the others back and this one would miss again, sprite memory copied anew each
+  // time (sprites shown with other tiles meanwhile).
+  if (g->sheetTile[sheet] == BM_GAME_NO_TILES)
+  {
+    uint32_t need = s->tileCount;
+    for (uint8_t k = 0; k < g->sheetCount; k++)
+    {
+      if (k == (uint8_t)sheet || g->sheetTile[k] == BM_GAME_NO_TILES || drawnAgo(g, k) > 1) continue;
+      bool player = false;
+      for (uint8_t i = 0; i < g->playerSheetCount; i++) player |= g->playerSheets[i] == (int8_t)k;
+      if (!player) need += g->sheets[k].tileCount;
+    }
+    if ((uint32_t)g->tileFloor + need > BM_GAME_OBJ_TILES) return bank;
+  }
   // Most recently drawn first (insertion sort: a few pairs).
   for (uint8_t i = 1; i < n; i++)
     for (uint8_t j = i; j > 0 && drawnAgo(g, pairSheet[j]) < drawnAgo(g, pairSheet[j - 1]); j--)

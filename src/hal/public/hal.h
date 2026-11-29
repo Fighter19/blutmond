@@ -45,6 +45,10 @@ typedef enum BmHalScreen {
 /// GBA's own screen gets the corrected colours unless the player chooses).
 BmHalScreen bmHalScreen(void);
 
+/// The device's own tests for the engine's self test (the Debug menu; selftest.h): test
+/// `index`'s name and how many of its checks failed (0: passed). False past the last.
+bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed);
+
 /// Switches the display on in a known state: mode 0, all layers off, so only the backdrop
 /// colour (BG palette entry 0) is visible.
 void bmHalVideoInit(void);

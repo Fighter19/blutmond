@@ -119,6 +119,7 @@ list(APPEND BM_TEST_LEVEL_CART_ROOMS ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/f
   ${PROJECT_SOURCE_DIR}/assets/test_room/data/debug.ms
   ${PROJECT_SOURCE_DIR}/assets/test_room/data/debug.bmdata
   ${PROJECT_SOURCE_DIR}/assets/test_room/screens/debug_menu.ms
+  ${PROJECT_SOURCE_DIR}/assets/test_room/screens/self_test.ms
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/debug.bmdata
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/ice_waltz.bmsong
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/de.bmlang ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/fr.bmlang)
@@ -409,7 +410,7 @@ if(BM_PLATFORM STREQUAL "gba")
   # playable character the System menu offers no choice. Nor the Debug menu and its states (a
   # multiboot image cannot load them: story_off.c; the Start menu asks debug_states(), 0 there).
   set(BM_TEST_LEVEL_MB_ASSETS ${BM_TEST_LEVEL_ASSETS})
-  list(FILTER BM_TEST_LEVEL_MB_ASSETS EXCLUDE REGEX "scripts/(threat|bench)\\.ms$|assets/mitsuki/|characters\\.(ms|bmdata)$|character_menu\\.ms$|debug\\.(ms|bmdata)$|debug_menu\\.ms$")
+  list(FILTER BM_TEST_LEVEL_MB_ASSETS EXCLUDE REGEX "scripts/(threat|bench)\\.ms$|assets/mitsuki/|characters\\.(ms|bmdata)$|character_menu\\.ms$|debug\\.(ms|bmdata)$|debug_menu\\.ms$|self_test\\.ms$")
   set(BM_TEST_LEVEL_MB_PACK ${CMAKE_BINARY_DIR}/test_level_mb_gba.bmpk)
   add_custom_command(OUTPUT ${BM_TEST_LEVEL_MB_PACK}
     COMMAND ${BM_BMCOOK} --profile gba ${BM_TEST_LEVEL_ABSENT} -o ${BM_TEST_LEVEL_MB_PACK} ${BM_TEST_LEVEL_MB_ROOMS} ${BM_TEST_LEVEL_MB_ASSETS}

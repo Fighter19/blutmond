@@ -181,7 +181,8 @@ typedef enum BmScriptType {
   X(skate_gates,       INT,  1, BOOL,  VOID,  VOID,  VOID, 0) \
   X(ui_cleared,        BOOL, 0, VOID,  VOID,  VOID,  VOID, 0) \
   X(load_state,        BOOL, 1, RECORD, VOID, VOID,  VOID, 0) \
-  X(debug_states,      INT,  0, VOID,  VOID,  VOID,  VOID, 0)
+  X(debug_states,      INT,  0, VOID,  VOID,  VOID,  VOID, 0) \
+  X(self_test,         INT,  2, INT,   INT,   VOID,  VOID, 0)
 
 // record_get(table, key, field), record_count(table), record_at(table, index): what the
 // compiler makes of record<S> values (docs/plans/structures.md §6). table: string id of the
