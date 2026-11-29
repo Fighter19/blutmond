@@ -19,7 +19,8 @@
 
 #include <stdio.h>
 
-extern const uint8_t bm_embedded_pack[], bm_embedded_pack_end[];
+extern const uint8_t bm_embedded_pack[];
+extern const uint32_t bm_embedded_pack_size;   // (embed_pack.s: a LoROM has the pack in pieces)
 
 static BmPack s_pack;
 static BmGame s_game BM_EWRAM_BSS;
@@ -28,8 +29,7 @@ int main(void)
 {
   BmDeviceHandle device;
   if (bmCreateDevice(bmGetPhysicalDevice(), &device) != BM_SUCCESS) return 1;
-  // (As numbers: the pack spans several banks, and pointer arithmetic stays in one.)
-  uint32_t size = (uint32_t)((uintptr_t)bm_embedded_pack_end - (uintptr_t)bm_embedded_pack);
+  uint32_t size = bm_embedded_pack_size;
   if (bmPackOpen(&s_pack, bm_embedded_pack, size, false) != BM_PACK_OK) return 2;
 #ifdef BM_SNES_ROOM
   if (bmGameStart(&s_game, &s_pack, BM_SNES_ROOM) != BM_SUCCESS) return 3;

@@ -174,10 +174,15 @@ uint16_t bmHalInputKeys(void)
   return keys;
 }
 
-// Save memory: the cartridge's battery-backed RAM, 8 KB at $30:6000 (a HiROM's; the header
-// asks for it: tools/build_snes.sh). Bytes beyond it read as empty and are not kept.
+// Save memory: the cartridge's battery-backed RAM, 8 KB at $70:0000 in a LoROM, at $30:6000 in
+// a HiROM (the header asks for it: tools/build_snes.sh). Bytes beyond it read as empty and are
+// not kept.
 #define SAVE_BYTES 0x2000u
-#define SAVE_RAM ((volatile uint8_t *)0x306000UL)
+#ifdef BM_SNES_LOROM
+#  define SAVE_RAM ((volatile uint8_t *)0x700000UL)
+#else
+#  define SAVE_RAM ((volatile uint8_t *)0x306000UL)
+#endif
 
 void bmHalSaveRead(uint32_t offset, void *pData, uint32_t size)
 {

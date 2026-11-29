@@ -33,7 +33,7 @@ struct Profile
   TileFormat tileFormat = TileFormat::GbaLinear4bpp;
   MapFormat mapFormat = MapFormat::Gba;
   bool compressLevels = true;  // maps and collision LZ77-compressed (where they fit the runtime's buffer)
-  uint32_t bankSize = 0;       // not 0: no chunk crosses a multiple of it (the SNES's 64 KB banks)
+  uint32_t bankSize = 0;       // not 0: no chunk crosses a multiple of it (the SNES's ROM banks: 32 KB in a LoROM)
 };
 
 /// "gba", "snes" or "host" (the GBA's limits, for the PC and the browser).

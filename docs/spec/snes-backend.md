@@ -23,9 +23,11 @@ without live link, snapshots and autoplay.
 Packs are cooked with `--profile snes`: background and sprite tiles as bit planes (sprite
 tiles unpacked, sprite-format.md), map entries in the SNES's layout, 8 palette banks, two
 16-colour layers, maps and collision not compressed (no RAM to unpack into), and no chunk
-across a 64 KB boundary. The pack (about 500 KB) lies in the second megabyte of a 2 MB HiROM,
-from a bank's start (`snes-genld hirom 32 16`); pack.c adds a chunk's offset as a number,
-since pointer arithmetic stays within a bank.
+across a 32 KB boundary. The ROM is a 2 MB LoROM (`BM_SNES_HIROM=1`: a HiROM): code and
+constants in its first 44 banks of 32 KB, the pack (about 570 KB) in the 20 after them, a
+piece in each (`tools/snes_embed_pack.py`, `snes-genld lorom 64 20`); pack.c finds byte k of
+it at bank + (k >> 15), address $8000 + (k & $7FFF), since pointer arithmetic stays within a
+bank. (In a HiROM the pack is one region, and the offset is added as a number.)
 
 ## 2. How the API is mapped
 
@@ -49,7 +51,7 @@ since pointer arithmetic stays within a bank.
 | windows | the API's window 0 is window 1 (HDMA channel 3 for its rows); window 1 and the OBJ window are not there. Window 2 cuts the sides off; with a window of the API's on, the sides show the backdrop colour |
 | colour effects | DARKEN of all backgrounds and the backdrop: the brightness, which multiplies as the GBA's does; else colour maths: DARKEN halves and takes a grey away, BRIGHTEN adds a grey, ALPHA adds the sub screen (the second targets), halved where the weights are near even. Sprites take part with palettes 4-7 only: the game's sprite banks 0-4 are palettes 7-3 |
 | the UI (ui.h: BG 3, char block 2, screen block 25, bank 15) | mode 1's BG3, in front of everything: 4 colours a tile, each tile converted as it comes with one of four BG3 palettes made of the UI's colours (text, frames, then as tiles ask); its new glyphs copied in the vertical blank. Rooms start at palette bank 1 (profile snes, 7 banks), so bank 0's entries are BG3's; entry 0 (the backdrop) is the room's first colour. Sprites in front of everything (priority 0: a speaker's portrait, a marker) would be behind the UI: window 1 cuts the UI out around them (when no effect uses it) |
-| save memory | the cartridge's battery-backed RAM: 8 KB at $30:6000 (a HiROM's), asked for in the header (`tools/build_snes.sh`); the game continues from its last save point as on the GBA. `-DBM_SNES_SAVE_TEST` builds a check that counts starts in it (snes-dk's `retrorun --sram` keeps it between runs) |
+| save memory | the cartridge's battery-backed RAM: 8 KB at $70:0000 (a LoROM's; a HiROM's at $30:6000), asked for in the header (`tools/build_snes.sh`); the game continues from its last save point as on the GBA. `-DBM_SNES_SAVE_TEST` builds a check that counts starts in it (snes-dk's `retrorun --sram` keeps it between runs) |
 | affine sprites | drawn as they are, at the same centre (the SNES has no rotated or scaled sprites) |
 
 Buttons: B and A jump (the GBA's A), Y and X are the GBA's B.

@@ -55,7 +55,7 @@ std::optional<Profile> profileByName(const std::string &name)
     p.maxLayers4bpp = 2;
     p.tileFormat = TileFormat::SnesPlanar4bpp;
     p.mapFormat = MapFormat::Snes;
-    p.bankSize = 0x10000;
+    p.bankSize = 0x8000;   // (a LoROM's banks; a HiROM's 64 KB are two of them)
     p.compressLevels = false;   // 128 KB of RAM: no room for a buffer to unpack into
     return p;
   }

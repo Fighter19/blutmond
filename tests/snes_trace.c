@@ -17,7 +17,8 @@
 #include <stdio.h>
 
 #ifdef BM_PLATFORM_SNES
-extern const uint8_t bm_embedded_pack[], bm_embedded_pack_end[];
+extern const uint8_t bm_embedded_pack[];
+extern const uint32_t bm_embedded_pack_size;   // (embed_pack.s: a LoROM has the pack in pieces)
 #else
 #include <stdlib.h>
 #endif
@@ -42,7 +43,7 @@ int main(int argc, char **argv)
 #ifdef BM_PLATFORM_SNES
   (void)argc; (void)argv;
   data = bm_embedded_pack;
-  size = (uint32_t)((uintptr_t)bm_embedded_pack_end - (uintptr_t)bm_embedded_pack);
+  size = bm_embedded_pack_size;
 #else
   FILE *f = fopen(argv[1], "rb");
   static uint8_t buf[1 << 21];

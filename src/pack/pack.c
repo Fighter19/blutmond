@@ -175,11 +175,14 @@ int32_t bmPackFindChunk(const BmPack *pPack, uint32_t id, uint32_t start)
   return -1;
 }
 
-// A pack's byte at `offset`. On the SNES pointer arithmetic stays in a 64 KB bank and a pack
-// spans several: the address is added as a number (each chunk lies within a bank).
+// A pack's byte at `offset`. On the SNES pointer arithmetic stays in a bank and a pack spans
+// several (each chunk lies within one): in a HiROM the address is added as a number; in a
+// LoROM the pack starts at $8000 of a bank and goes on 32 KB a bank, at $8000 of each.
 static const uint8_t *byteAt(const uint8_t *p, uint32_t offset)
 {
-#ifdef BM_PLATFORM_SNES
+#if defined(BM_PLATFORM_SNES) && defined(BM_SNES_LOROM)
+  return (const uint8_t *)((uintptr_t)p + ((offset >> 15) << 16) + (offset & 0x7FFFu));
+#elif defined(BM_PLATFORM_SNES)
   return (const uint8_t *)((uintptr_t)p + offset);
 #else
   return p + offset;
