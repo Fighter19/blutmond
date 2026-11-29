@@ -86,13 +86,16 @@ Sprites are lit by the direction they face, as on the GBA.
 ### Other emulators
 
 `tools/check_snes_emulators.sh` (after `tools/check_snes_trace.sh`) runs the build in
-snes9x and bsnes-mercury (accuracy), as libretro cores through snes-dk's `retrorun`: the
-trace's checksum over 4000 frames of play must be the PC's, and the game must run (a
-picture of each in `build-snes/emu_<core>.ppm`). Both agree with the PC; so does snes-dk's
-emulator with RAM not cleared at power-on (`--ram-fill 0xff`). Pictures of the rural street,
-the torch hall, the spotlight, the wave and the scrolling test room look the same in
-LakeSnes, snes9x, bsnes-mercury and Mednafen (snes_faust; run by hand: it records a video
-with `-qtrecord`). MAME needs the sound processor's boot ROM, which is not free.
+snes9x and bsnes-mercury (libretro cores, through snes-dk's `retrorun`), and with
+`BSNES_CORE` and `MESEN` set in byuu's bsnes v115 (accurate settings, power-on state at
+random) and Mesen 2 (power-on state at random; snes-dk's docs/EMULATORS.md says how to build
+both): the trace's checksum over 4000 frames of play must be the PC's, and the game must
+run. All four agree with the PC, and Mesen reports no access to video memory, the palette or
+the sprites while the picture is drawn (in the trace, standing in the rural street, and
+scrolling through the test level). Its reports of uninitialized reads are all byte loads
+that read the byte after (the compiler's `lda`, `and #$ff`). Pictures look the same in
+LakeSnes, snes9x, bsnes-mercury, bsnes v115, Mesen 2 and Mednafen. MAME needs the sound
+processor's boot ROM, which is not free.
 
 The vertical blank's work (sprites, palette, map cells, sprite tiles) has to end before the
 picture starts, or a console ignores what comes after: map cells go in runs, a DMA transfer
