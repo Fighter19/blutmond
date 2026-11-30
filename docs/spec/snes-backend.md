@@ -75,14 +75,20 @@ Sprites are lit by the direction they face, as on the GBA.
   cooker's `--script-c`, `BM_NATIVE_STATIC`), story flags keep their names' hashes, the light
   works out its flicker steps once a room, and the compiler and runtime multiply and copy
   faster. Sprites are lit in 16 bits (light.c, `BM_LIGHT_NARROW`: directions as vectors of
-  length 128, products by one factor at a time with the PPU's multiplier, `bmHalMulSet`), a
-  bank lit again costing about a third of a frame where it cost two; the PC's exact lighting
-  and this one differ by at most two steps of 31 in a few colours. Work in a game frame, in
-  NTSC frames: test level 1.7, rural street 2.6, shrine path 2.4, torch hall 2.5, park 3.0,
-  Mitsuki's home 3.0, riverside 4.1. What is left is spread thin: scripts and their host, the
-  sprites, the player's physics. `snesrun --profile` with `snesprof`, and a build with `-g`
-  and `llvm-symbolizer`, show where (`--calls` adds who calls what, but slows the program it
-  measures: its cycles are not the game's).
+  length 128, products by one factor at a time with the PPU's multiplier, `bmHalMulSet`; the
+  kernel in assembly, `light_kernel.s`), again when a figure moves 8 pixels, a bank lit again
+  costing about a tenth of a frame where it cost two; the PC's exact lighting and this one
+  differ by at most two steps of 31 in a few colours. While the game is behind, every other
+  frame is not shown (`presentSkip`: its sprites, effects and light are left out, the next
+  one is drawn without waiting for the blank). The runtime divides by 8-bit divisors with the
+  CPU's divider and takes short ways for 32- and 64-bit division. Video frames for 64 game
+  frames, standing (NTSC; PAL in Mesen): test level 97 (96), rural street 161 (129), torch hall
+  129 (107), shrine path 138 (106), Mitsuki's home 163 (160), riverside 160-176 (140-148),
+  park 172-180 (140-148). What is left is spread thin: the scripts and their host, building
+  the sprites (each an 8x8 hardware sprite per tile), the player's physics, saving and
+  restoring the compiler's registers at calls (about 7%). `snesrun --profile` with `snesprof`,
+  and a build with `-g` and `llvm-symbolizer`, show where (`--calls` adds who calls what, but
+  slows the program it measures: its cycles are not the game's).
 - **Sound.** The sound processor plays the songs itself: `src/hal/snes/sound_spc.s` (SPC700,
   assembled by `tools/spcasm.py`) is the engine's sequencer, envelopes, layers and fades, and
   `tools/snes_sound.py` makes the image it runs from: the program, the samples as BRR (the
