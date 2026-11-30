@@ -210,9 +210,16 @@ static void emitModule(std::ostringstream &o, const NativeSource &src, size_t in
       case BM_OP_MOVE: o << "  " << R(a) << " = " << R(w1) << ";\n"; break;
       case BM_OP_GETF: o << "  " << R(a) << " = inst->fields[" << w1 << "];\n"; break;
       case BM_OP_SETF:
+      {
         o << "  inst->fields[" << w1 << "] = " << R(a) << ";\n";
-        o << "  if (h->fieldChanged) h->fieldChanged(h->pContext, inst, " << w1 << ");\n";
+        // The host hears of fields with a storage flag (save, link, transient: vm.h); a field
+        // without one changes many times a frame, and the call would cost more than the rest.
+        const uint8_t *entry = p + rd32(p + 16) + size_t(fn.cls) * BM_VM_CLASS_SIZE;
+        uint8_t flags = p[rd32(entry + BM_VM_CLASS_FIELDS_AT) + size_t(w1) * BM_VM_FIELD_SIZE + 3];
+        if (flags & (BM_SCRIPT_FIELD_SAVE | BM_SCRIPT_FIELD_LINK | BM_SCRIPT_FIELD_TRANSIENT))
+          o << "  if (h->fieldChanged) h->fieldChanged(h->pContext, inst, " << w1 << ");\n";
         break;
+      }
       case BM_OP_GETV: o << "  " << R(a) << " = h->getVar(h->pContext, inst, " << w1 << ");\n"; break;
       case BM_OP_SETV: o << "  h->setVar(h->pContext, inst, " << w1 << ", " << R(a) << ");\n"; break;
       case BM_OP_ADD: o << "  " << R(a) << " = (int32_t)(" << U(b) << " + " << U(cc) << ");\n"; break;

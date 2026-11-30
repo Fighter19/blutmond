@@ -164,6 +164,11 @@ bool bmGameStoryFrameStart(BmGame *g)
   return true;
 }
 
+bool bmGameStoryFlag(const BmGame *g, uint16_t name)
+{
+  return bmInventoryCount(&g->inventory, bmActorsNameHash(g, name) ^ 0x464C4147u) != 0;
+}
+
 int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t *args)
 {
   if (api == BM_SCRIPT_API_set_light)
@@ -222,35 +227,9 @@ int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t 
     if ((current == BM_ACTORS_OWNER || current == BM_ACTORS_ROOM) && args[0] != 0) g->player.facing = (int8_t)(args[0] < 0 ? -1 : 1);
     return 0;
   }
-  // The flag's key: its name's hash, kept for the last names asked for (scripts ask every
-  // frame; hashing a name each time took a tenth of a SNES frame). Forgotten with the pack.
-  // (32 places, a name in one of two: names whose ids share their low bits must not keep
-  // pushing each other out, which had a frame hash names again and again.)
-  static uint16_t s_flagName[32];
-  static uint32_t s_flagKey[32];
-  static const uint8_t *s_flagPack;
-  static uint32_t s_flagCrc;
-  if (s_flagPack != g->pPack->pData || s_flagCrc != g->pPack->header.crc32)
-  {
-    s_flagPack = g->pPack->pData;
-    s_flagCrc = g->pPack->header.crc32;
-    memset(s_flagName, 0xFF, sizeof(s_flagName));
-  }
-  uint16_t name = (uint16_t)args[0];
-  uint8_t slot = (uint8_t)((name ^ (name >> 5)) & 31);
-  uint32_t h;
-  if (s_flagName[slot] == name && name != 0xFFFF) h = s_flagKey[slot];
-  else if (s_flagName[slot ^ 1] == name && name != 0xFFFF) h = s_flagKey[slot ^ 1];
-  else
-  {
-    // (The other of the two places if this one is taken, so that two names can share.)
-    if (s_flagName[slot] != 0xFFFF && s_flagName[slot ^ 1] == 0xFFFF) slot ^= 1;
-    h = 2166136261u;
-    for (const char *p = bmPackString(g->pPack, name); p != NULL && *p != 0; p++) h = (h ^ (uint8_t)*p) * 16777619u;
-    h ^= 0x464C4147u;   // "FLAG"
-    s_flagName[slot] = name;
-    s_flagKey[slot] = h;
-  }
+  // The flag's key: its name's hash (kept for names asked often: bmActorsNameHash), with
+  // "FLAG" mixed in.
+  uint32_t h = bmActorsNameHash(g, (uint16_t)args[0]) ^ 0x464C4147u;
   bool on = bmInventoryCount(&g->inventory, h) != 0;
   if (api == BM_SCRIPT_API_flag) return on;
   if (args[1] != 0 && !on) bmInventoryGive(&g->inventory, h, 1);

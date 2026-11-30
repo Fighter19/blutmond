@@ -109,7 +109,8 @@ typedef struct BmVmHost
   bool (*call)(void *pContext, BmVmInstance *pInstance, uint16_t api, const int32_t *pArgs, int32_t *pResult);
   int32_t (*getVar)(void *pContext, BmVmInstance *pInstance, uint16_t var);
   void (*setVar)(void *pContext, BmVmInstance *pInstance, uint16_t var, int32_t value);
-  /// A field with a storage flag changed (so `save` fields can be kept per object).
+  /// A field with a storage flag (save, link, transient) changed, so `save` fields can be kept
+  /// per object. Fields without one are not reported.
   void (*fieldChanged)(void *pContext, BmVmInstance *pInstance, uint16_t field);
   /// True when what the instance waits for (BM_VM_FINISH_ANIM) has happened.
   bool (*waitOver)(void *pContext, BmVmInstance *pInstance);

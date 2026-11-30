@@ -441,7 +441,111 @@ static int32_t animNamed(const BmGame *g, const BmSpriteSheet *s, uint16_t name)
   return anim;
 }
 
+// The hash (FNV-1a) of pack string `name`, as hashName: the key of an item or record of that
+// name (a flag's with "FLAG" mixed in, story.c). Scripts ask by name every frame (has_item,
+// flag): the last names are kept, for the pack.
+uint32_t bmActorsNameHash(const BmGame *g, uint16_t name)
+{
+  static uint16_t s_name[32];
+  static uint32_t s_hash[32];
+  static const uint8_t *s_pack;
+  static uint32_t s_crc;
+  if (s_pack != g->pPack->pData || s_crc != g->pPack->header.crc32)
+  {
+    s_pack = g->pPack->pData;
+    s_crc = g->pPack->header.crc32;
+    memset(s_name, 0xFF, sizeof(s_name));
+  }
+  // (A name in one of two places: names whose ids share their low bits do not push each other
+  // out every frame.)
+  uint8_t k = (uint8_t)((name ^ (name >> 5)) & 31);
+  if (name != 0xFFFF && s_name[k] == name) return s_hash[k];
+  if (name != 0xFFFF && s_name[k ^ 1] == name) return s_hash[k ^ 1];
+  if (s_name[k] != 0xFFFF && s_name[k ^ 1] == 0xFFFF) k ^= 1;
+  uint32_t h = hashName(bmPackString(g->pPack, name));
+  s_name[k] = name;
+  s_hash[k] = h;
+  return h;
+}
+
+// Whether the button named by pack string `name` is held (held()): Up, Down, Left, Right, Fwd,
+// Back (the way the player faces) and the buttons of attachments. The keys of the last names
+// asked for are kept (names compared letter by letter).
+#define HELD_FWD 0xFFFE
+#define HELD_BACK 0xFFFD
+static bool held(const BmGame *g, uint16_t name)
+{
+  static uint16_t s_name[8], s_key[8];
+  static const uint8_t *s_pack;
+  static uint32_t s_crc;
+  if (s_pack != g->pPack->pData || s_crc != g->pPack->header.crc32)
+  {
+    s_pack = g->pPack->pData;
+    s_crc = g->pPack->header.crc32;
+    memset(s_name, 0xFF, sizeof(s_name));
+  }
+  uint8_t k = (uint8_t)(name & 7);
+  uint16_t key;
+  if (name != 0xFFFF && s_name[k] == name) key = s_key[k];
+  else
+  {
+    const char *n = bmPackString(g->pPack, name);
+    key = 0;
+    if (n == NULL) return false;
+    if (strcmp(n, "Up") == 0) key = BM_KEY_UP;
+    else if (strcmp(n, "Down") == 0) key = BM_KEY_DOWN;
+    else if (strcmp(n, "Left") == 0) key = BM_KEY_LEFT;
+    else if (strcmp(n, "Right") == 0) key = BM_KEY_RIGHT;
+    else if (strcmp(n, "Fwd") == 0) key = HELD_FWD;
+    else if (strcmp(n, "Back") == 0) key = HELD_BACK;
+#define X(button, bit) else if (strcmp(n, #button) == 0) key = bit;
+    BM_ATTACH_BUTTONS(X)
+#undef X
+    s_name[k] = name;
+    s_key[k] = key;
+  }
+  if (key == HELD_FWD) key = g->player.facing < 0 ? BM_KEY_LEFT : BM_KEY_RIGHT;
+  else if (key == HELD_BACK) key = g->player.facing < 0 ? BM_KEY_RIGHT : BM_KEY_LEFT;
+  return (g->keysPrevious & key) != 0;
+}
+
+static bool hostCallMore(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result);
+
+// The calls scripts make most, every frame, answered here; the others by hostCallMore. (A
+// small function: its entry and return cost little, where the large one keeps most of the
+// compiler's registers.)
 static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result)
+{
+  BmGame *g = pContext;
+  switch (api)
+  {
+  case BM_SCRIPT_API_flag:
+    *result = bmGameStoryFlag(g, (uint16_t)args[0]);
+    return false;
+  case BM_SCRIPT_API_held:
+    *result = held(g, (uint16_t)args[0]);
+    return false;
+  case BM_SCRIPT_API_has_item:
+    *result = bmInventoryCount(&g->inventory, bmActorsNameHash(g, (uint16_t)args[0])) != 0;
+    return false;
+  case BM_SCRIPT_API_player_x:
+    *result = g->player.x;
+    return false;
+  case BM_SCRIPT_API_player_y:
+    *result = g->player.y;
+    return false;
+  case BM_SCRIPT_API_on_ground:
+    *result = g->player.onGround;
+    return false;
+  case BM_SCRIPT_API_dialogue_done:
+    *result = g->dialogue == 0;
+    return false;
+  default:
+    return hostCallMore(pContext, inst, api, args, result);
+  }
+}
+
+static __attribute__((noinline)) bool hostCallMore(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result)
 {
   BmGame *g = pContext;
   BmActors *a = &g->actors;
@@ -560,7 +664,7 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
   case BM_SCRIPT_API_has_item:
   {
     // An item named #Key is the record Key's key: the same hash.
-    uint32_t h = hashName(bmPackString(g->pPack, (uint16_t)args[0]));
+    uint32_t h = bmActorsNameHash(g, (uint16_t)args[0]);
     bool has = bmInventoryCount(&g->inventory, h) != 0;
     if (api == BM_SCRIPT_API_has_item) *result = has;
     else if (!has && bmInventoryGive(&g->inventory, h, 1) > 0)
@@ -901,22 +1005,8 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     break;
   }
   case BM_SCRIPT_API_held:
-  {
-    const char *n = bmPackString(g->pPack, (uint16_t)args[0]);
-    uint16_t keys = g->keysPrevious, key = 0;
-    if (n == NULL) break;
-    if (strcmp(n, "Up") == 0) key = BM_KEY_UP;
-    else if (strcmp(n, "Down") == 0) key = BM_KEY_DOWN;
-    else if (strcmp(n, "Left") == 0) key = BM_KEY_LEFT;
-    else if (strcmp(n, "Right") == 0) key = BM_KEY_RIGHT;
-    else if (strcmp(n, "Fwd") == 0) key = g->player.facing < 0 ? BM_KEY_LEFT : BM_KEY_RIGHT;
-    else if (strcmp(n, "Back") == 0) key = g->player.facing < 0 ? BM_KEY_RIGHT : BM_KEY_LEFT;
-#define X(name, k) else if (strcmp(n, #name) == 0) key = k;
-    BM_ATTACH_BUTTONS(X)
-#undef X
-    *result = (keys & key) != 0;
+    *result = held(g, (uint16_t)args[0]);
     break;
-  }
   case BM_SCRIPT_API_on_ground:
     *result = g->player.onGround;
     break;
@@ -1809,7 +1899,8 @@ void bmActorsFrame(BmGame *g)
     loadInstance(a, i, &inst);
     a->current = i;
     bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_tick);
-    bool touching = touchesPlayer(g, i);
+    // (The box against the player's only for a class that handles touch().)
+    bool touching = bmVmClassHandles(m, inst.classIndex, BM_SCRIPT_EVENT_touch) && touchesPlayer(g, i);
     if (touching && !a->touching[i]) bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_touch);
     a->touching[i] = touching;
     bmVmStep(m, host, &inst);

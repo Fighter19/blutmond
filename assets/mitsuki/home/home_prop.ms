@@ -15,12 +15,14 @@ var(Prop) name Kind = #Katana;
 var(Loot) record<Weapon> Gives = #Katana;
 var save bool Taken;
 var bool Here;   // the thing at the window is there (not ducked away)
+var int Shown;   // the switch: 1 on, 0 off as shown (-1: not yet)
 
 defaultproperties {
   sprite = "mitsuki_props";
 }
 
 event spawn() {
+  Shown = -1;
   if Kind == #Katana {
     play_anim(#katana);
     if Taken { hide(); }
@@ -34,8 +36,14 @@ event spawn() {
 
 event tick() {
   if Kind == #Switch {
-    if flag(#MitsukiLight) { play_anim(#switch_on); }
-    else { play_anim(#switch_off); }
+    // (Played when the flag changed: the same animation again would do nothing.)
+    var int on = 0;
+    if flag(#MitsukiLight) { on = 1; }
+    if on != Shown {
+      Shown = on;
+      if on == 1 { play_anim(#switch_on); }
+      else { play_anim(#switch_off); }
+    }
   }
   if Kind == #Monster {
     if flag(#MonsterGone) {

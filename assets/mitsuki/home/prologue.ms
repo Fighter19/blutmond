@@ -30,6 +30,7 @@ var bool Armed;          // she has it (and said so)
 var int Glow;            // the lamp: 0 off (the moon) to 16 on
 var bool UpBefore;       // Up was held a frame ago (things take a fresh press)
 var int Looks;           // how often she looked at the rabbit
+var int Lit;             // the Glow the lamp shows (-1: not set since the room was entered)
 
 // The room's light for Glow g: from the moon's (the room's Light: #8ca0e6, 0.9, ambient 0.3)
 // to the lamp's (#ffc882, 2.0, ambient 0.7). A lit colour is at most as drawn: the room is
@@ -46,6 +47,7 @@ defaultproperties {
 }
 
 event attached() {
+  Lit = -1;
   Rings = 0;
   Warned = false;
   Armed = has_item(#Katana);
@@ -55,10 +57,17 @@ event attached() {
   if flag(#MitsukiLight) { Glow = 16; }
 }
 
-// Every frame: the lamp as it is (a room just entered or a state loaded brings the room's own
-// light back: set again; nothing when unchanged).
+// The lamp as it is, when Glow changed (a room just entered or a state loaded brings the room's
+// own light back: it attaches this again, Lit -1).
+function showLamp() {
+  if Glow != Lit {
+    lamp(Glow);
+    Lit = Glow;
+  }
+}
+
 event tick() {
-  lamp(Glow);
+  showLamp();
 }
 
 // The room is attached before the player is put in it: where she is shows a frame later.
@@ -166,9 +175,10 @@ begin:
 
 state Awake {
   event tick() {
-    lamp(Glow);
-    var bool up = held(#Up) && !UpBefore && on_ground() && dialogue_done();
-    UpBefore = held(#Up);
+    showLamp();
+    var bool upNow = held(#Up);
+    var bool up = upNow && !UpBefore && on_ground() && dialogue_done();
+    UpBefore = upNow;
     if up && player_x() >= fix(SWITCH - 10) && player_x() <= fix(SWITCH + 8) {
       // The switch: the light on or off.
       set_flag(#MitsukiLight, !flag(#MitsukiLight));

@@ -483,6 +483,8 @@ bool bmGameStoryFrameStart(BmGame *pGame);
 /// `current`: who calls, actors.h). Left out of the multiboot images (src/hal/gba/story_off.c:
 /// nothing, flags off).
 int32_t bmGameStoryCall(BmGame *pGame, uint8_t current, uint32_t api, const int32_t *pArgs);
+/// Whether story flag `name` (a pack string) is set (the script call flag()).
+bool bmGameStoryFlag(const BmGame *pGame, uint16_t name);
 /// The snow falling (set_snow) from OAM entry `firstOam`, at most `maxOam`, and before it on a
 /// rink what is in front of the skater (skate.h); how many it used (story.c; nothing in the
 /// multiboot images).

@@ -164,6 +164,8 @@ void bmActorsVerifyInUse(struct BmGame *pGame);
 /// lazily, vm.h): functions of `words` code words at most in all (one too long for that waits).
 /// False when all is verified.
 bool bmActorsVerifySome(struct BmGame *pGame, uint32_t words);
+/// The hash of a pack string (an item's or record's key by its name), kept for names asked often.
+uint32_t bmActorsNameHash(const struct BmGame *pGame, uint16_t name);
 
 void bmActorsEnterRoom(struct BmGame *pGame, bool fresh);
 
