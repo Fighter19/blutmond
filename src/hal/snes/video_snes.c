@@ -50,8 +50,11 @@
 #define MAP_RUNS 96
 // What the vertical blank has time for: cells (two bytes of DMA each) and runs (one DMA
 // transfer each).
-#define MAP_QUEUE_VBLANK 512
-#define MAP_RUNS_VBLANK 24
+// (NTSC: 37 lines of vertical blank. A PAL console has 87: twice as much is written in it
+// there, s_pal.)
+#define MAP_QUEUE_VBLANK (s_pal ? 1024 : 512)
+#define MAP_RUNS_VBLANK (s_pal ? 48 : 24)
+static bool s_pal;
 #define OAM_SPRITES 128
 
 // A hardware sprite's place (x in the low byte, y in the high) and its tile and attributes.
@@ -98,6 +101,7 @@ static uint8_t s_columns;
 // Frames whose vertical blank work ran into the picture, and the latest line it ended on
 // (262 and up: the next frame's lines).
 uint16_t bm_snes_vblank_overruns, bm_snes_vblank_last;
+uint16_t bm_snes_blanks;   // frames the screen was switched off in (blank(); for BM_SNES_STATS)
 
 // The box (picture pixels: left, top, right, bottom; left == right: none) around the sprites in
 // front of everything (priority 0: a speaker's portrait, a marker). The UI is in front of all
@@ -182,6 +186,7 @@ static void blank(void)
 {
   if (s_blanked) return;
   s_blanked = true;
+  bm_snes_blanks++;
   // The screen off for the rest of the frame. The brightness line table (HDMA channel 7) would
   // switch it on again: its values get the forced blank bit instead. (HDMA is not switched off
   // in the picture: on a console that spoils a later DMA copy, which emulators do not show;
@@ -214,6 +219,7 @@ static uint16_t mapAddress(uint8_t block)
 
 void bmVideoInit(void)
 {
+  s_pal = (REG_STAT78 & 0x10) != 0;   // ($213F bit 4: a PAL console)
   s_blanked = false;
   blank();
   REG_BGMODE = 0x09;      // mode 1, BG3's tiles of high priority in front of everything
@@ -414,8 +420,9 @@ static void convertTile(const uint8_t *pIn, uint8_t *pOut)
 // blank has time for (OBJ_BUDGET bytes) switches the screen off and is written at once, as
 // background tiles are.
 #define OBJ_STAGE 2048
-#define OBJ_JOBS 24
-#define OBJ_BUDGET 3072
+#define OBJ_JOBS 48
+#define OBJ_JOBS_VBLANK (s_pal ? 48 : 24)
+#define OBJ_BUDGET (s_pal ? 6144 : 3072)
 static uint8_t s_objStage[OBJ_STAGE] BM_EWRAM_BSS;
 static uint16_t s_objStaged, s_objBytes;
 static uint32_t s_objJobSource[OBJ_JOBS];
@@ -443,7 +450,7 @@ static void flushObjTiles(void)
 // Whether a copy of `size` bytes can wait for the vertical blank.
 static bool objCanWait(uint32_t size)
 {
-  return !s_blanked && s_objJobs < OBJ_JOBS && size <= (uint32_t)(OBJ_BUDGET - s_objBytes);
+  return !s_blanked && s_objJobs < OBJ_JOBS_VBLANK && size <= (uint32_t)(OBJ_BUDGET - s_objBytes);
 }
 
 static void objJob(uint16_t address, uint32_t source, uint16_t size)
