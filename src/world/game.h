@@ -113,6 +113,9 @@ typedef struct BmGame
   // are, and the next frame shown draws everything.
   bool presentSkip;
   uint16_t keysPrevious;
+  // This frame's keys and the last frame's as the scripts see them (a command's button taken
+  // out): press() and release() to objects and the room's attachments.
+  uint16_t keysNow, keysBefore;
   uint16_t hurtTimer;
   uint16_t lockTimer;              // frames the player cannot walk or jump (owner_lock)
   bool sceneLock;                  // the lock is a scene's (the room's attachment, player_lock): the player is not struck meanwhile, and it ends with the room

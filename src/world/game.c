@@ -2169,6 +2169,8 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   uint16_t taken = g->dialogue == 0 ? bmCommandsFrame(g, keys, previous) : 0;
   // Attachments first: what they decide this frame moves the player this frame.
   PROFILE(1);
+  g->keysNow = keys;
+  g->keysBefore = (uint16_t)(previous | taken);
   bmAttachmentsFrame(g, keys, (uint16_t)(previous | taken));
   PROFILE(2);
   // A lock (a swing) takes walking and jumping away; set this frame, it already counts.
@@ -2305,6 +2307,7 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   bmAttachmentsRoomFrame(g);
   PROFILE(4);
   bmActorsFrame(g);
+  bmAttachmentsTouchFrame(g);
   PROFILE(5);
   // Objects the engine moves (projectiles).
   bmActorsMove(g);

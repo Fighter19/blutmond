@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<map version="1.8" tiledversion="1.8.0" orientation="orthogonal" renderorder="right-down" width="15" height="10" tilewidth="16" tileheight="16" infinite="0" nextlayerid="5" nextobjectid="8">
+<map version="1.8" tiledversion="1.8.0" orientation="orthogonal" renderorder="right-down" width="15" height="10" tilewidth="16" tileheight="16" infinite="0" nextlayerid="5" nextobjectid="13">
  <properties>
   <property name="room_id" value="mitsuki_home" />
   <property name="title" value="Mitsuki's room" />
@@ -113,5 +113,13 @@
     <property name="needs" value="Katana" />
    </properties>
   </object>
+  <!-- Spots the prologue answers Up at, and the door's approach (prologue.ms: touched()). A spot
+       is touched while Mitsuki's box (12 pixels wide) overlaps it: her middle 5 pixels to
+       either side of it. -->
+  <object id="8" name="spot_switch" type="Trigger" x="53" y="0" width="8" height="160" />
+  <object id="9" name="spot_bed" type="Trigger" x="19" y="0" width="23" height="160" />
+  <object id="10" name="spot_rabbit" type="Trigger" x="111" y="0" width="8" height="160" />
+  <object id="11" name="door_warn" type="Trigger" x="215" y="0" width="40" height="160" />
+  <object id="12" name="door_near" type="Trigger" x="169" y="0" width="100" height="160" />
  </objectgroup>
 </map>

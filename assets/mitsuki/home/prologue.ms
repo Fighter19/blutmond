@@ -21,14 +21,14 @@ class Prologue extends Attachment;
 
 const int BED = 46;      // the room's PlayerStart: in front of the bed
 const int SWITCH = 58;   // the light switch (a HomeProp)
-const int RABBIT = 115;  // the plush rabbit on the dresser
+const int RABBIT = 115;  // the plush rabbit on the dresser (the spots: Triggers of mitsuki_home.tmx)
 const int DOOR = 224;    // the door's left edge
 
 var int Rings;
 var bool Warned;         // she said she needs her katana (again once she walked away)
 var bool Armed;          // she has it (and said so)
 var int Glow;            // the lamp: 0 off (the moon) to 16 on
-var bool UpBefore;       // Up was held a frame ago (things take a fresh press)
+var name At;             // the spot she is at (spot_switch, spot_bed, spot_rabbit: Triggers)
 var int Looks;           // how often she looked at the rabbit
 var int Lit;             // the Glow the lamp shows (-1: not set since the room was entered)
 
@@ -51,7 +51,7 @@ event attached() {
   Rings = 0;
   Warned = false;
   Armed = has_item(#Katana);
-  UpBefore = true;
+  At = #none;
   Looks = 0;
   Glow = 0;
   if flag(#MitsukiLight) { Glow = 16; }
@@ -66,18 +66,30 @@ function showLamp() {
   }
 }
 
-event tick() {
-  showLamp();
+// Where she is: the spot she touched last (a Trigger of the map), until she leaves it; leaving
+// the door's approach lets her be warned again.
+function track(name o, bool on) {
+  if on {
+    if o == #spot_switch || o == #spot_bed || o == #spot_rabbit { At = o; }
+  } else {
+    if o == At { At = #none; }
+    if o == #door_near { Warned = false; }
+  }
 }
+
+event touched(name o) { track(o, true); }
+event untouched(name o) { track(o, false); }
 
 // The room is attached before the player is put in it: where she is shows a frame later.
 state Arrive {
+  event tick() { showLamp(); }
 begin:
   if player_x() >= fix(BED - 4) && player_x() <= fix(BED + 4) { gotostate Night; }
   gotostate Awake;
 }
 
 state Night {
+  event tick() { showLamp(); }
 begin:
   if character() != #player_mitsuki && has_character(#player_mitsuki) { set_character(#player_mitsuki); }
   // She switched the light off before going to bed; the thing is at the window.
@@ -173,41 +185,44 @@ begin:
   gotostate Awake;
 }
 
+// Awake: nothing to do until she presses Up at a spot, takes the katana or comes to the door.
 state Awake {
-  event tick() {
-    showLamp();
-    var bool upNow = held(#Up);
-    var bool up = upNow && !UpBefore && on_ground() && dialogue_done();
-    UpBefore = upNow;
-    if up && player_x() >= fix(SWITCH - 10) && player_x() <= fix(SWITCH + 8) {
-      // The switch: the light on or off.
-      set_flag(#MitsukiLight, !flag(#MitsukiLight));
-      play_sound(#light_switch);
-      Glow = 0;
-      if flag(#MitsukiLight) { Glow = 16; }
-    } else if up && player_x() >= fix(14) && player_x() < fix(SWITCH - 10) {
-      gotostate BackToBed;
-    } else if up && player_x() >= fix(RABBIT - 9) && player_x() <= fix(RABBIT + 9) {
-      // The rabbit: a word for it, by turns.
-      if Looks % 2 == 0 { say_line(#MitsukiRabbit); }
-      else { say_line(#MitsukiRabbitMoved); }
-      Looks += 1;
+  event press(name b) {
+    if b == #Up && on_ground() && dialogue_done() {
+      if At == #spot_switch {
+        // The switch: the light on or off.
+        set_flag(#MitsukiLight, !flag(#MitsukiLight));
+        play_sound(#light_switch);
+        Glow = 0;
+        if flag(#MitsukiLight) { Glow = 16; }
+        showLamp();
+      } else if At == #spot_bed {
+        gotostate BackToBed;
+      } else if At == #spot_rabbit {
+        // The rabbit: a word for it, by turns.
+        if Looks % 2 == 0 { say_line(#MitsukiRabbit); }
+        else { say_line(#MitsukiRabbitMoved); }
+        Looks += 1;
+      }
     }
-    if !Armed && has_item(#Katana) {
+  }
+  event touched(name o) {
+    track(o, true);
+    if o == #katana && !Armed && has_item(#Katana) {
       Armed = true;
       say_line(#MitsukiReady);
     }
-    if !Armed && !Warned && player_x() >= fix(DOOR - 14) {
+    if o == #door_warn && !Armed && !Warned {
       Warned = true;
       say_line(#MitsukiNotWithout);
     }
-    if Warned && player_x() < fix(DOOR - 60) { Warned = false; }
   }
 }
 
 // Up at the bed: monsters can wait. She lies down; the phone rings once more; she sleeps on.
 // The end? Then she gets up again (the story is not over).
 state BackToBed {
+  event tick() { showLamp(); }
 begin:
   owner_lock(65535);
   lock_move(GroundMove.Keep, AirMove.Keep);
@@ -254,6 +269,6 @@ begin:
   sleep(40);
   owner_play_anim(#idle);
   owner_lock(0);
-  UpBefore = true;
+  At = #none;
   gotostate Awake;
 }

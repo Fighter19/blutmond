@@ -1884,12 +1884,53 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
   }
 }
 
+// Whether an object's class handles touch() and leave() (bits 0, 1): asked every frame, kept
+// per object for its module and class.
+static const BmVmModule *s_handlesModule[BM_ACTORS_MAX];
+static uint16_t s_handlesClass[BM_ACTORS_MAX];
+static uint8_t s_handles[BM_ACTORS_MAX];
+static uint8_t touchHandles(uint8_t i, const BmVmModule *m, uint16_t cls)
+{
+  if (s_handlesModule[i] != m || s_handlesClass[i] != cls)
+  {
+    s_handlesModule[i] = m;
+    s_handlesClass[i] = cls;
+    s_handles[i] = (uint8_t)((bmVmClassHandles(m, cls, BM_SCRIPT_EVENT_touch) ? 1 : 0) | (bmVmClassHandles(m, cls, BM_SCRIPT_EVENT_leave) ? 2 : 0));
+  }
+  return s_handles[i];
+}
+
+// press(button) and release(button) for the buttons in `changed` (this frame's against the
+// last's), to an object's instance.
+static void buttonEvents(BmGame *g, const BmVmModule *m, const BmVmHost *host, BmVmInstance *inst, uint16_t changed)
+{
+  static const uint16_t keys[] = {
+#define X(name, key) key,
+    BM_ATTACH_BUTTONS(X)
+#undef X
+  };
+  const BmAttachments *t = &g->attachments;
+  for (uint8_t b = 0; b < sizeof(keys) / sizeof(keys[0]); b++)
+    if ((changed & keys[b]) && t->buttonName[b] != BM_VM_NONE)
+      bmVmEventWith(m, host, inst, (g->keysNow & keys[b]) ? BM_SCRIPT_EVENT_press : BM_SCRIPT_EVENT_release, t->buttonName[b]);
+}
+
 void bmActorsFrame(BmGame *g)
 {
   BmActors *a = &g->actors;
   if (!a->hasModule) return;
   const BmVmHost *host = hostOf(g);
   uint32_t started = bmHalCycles();
+  uint16_t changed = (uint16_t)(g->keysNow ^ g->keysBefore);
+  // (Modules opened again, another room's in the same places: touchHandles asks again.)
+  static uint32_t s_gen;
+  static const BmPack *s_pack;
+  if (s_gen != a->openGen || s_pack != g->pPack)
+  {
+    memset(s_handlesModule, 0, sizeof(s_handlesModule));
+    s_gen = a->openGen;
+    s_pack = g->pPack;
+  }
   for (uint8_t i = 0; i < a->count; i++)
   {
     if (a->gone[i]) continue;
@@ -1898,10 +1939,15 @@ void bmActorsFrame(BmGame *g)
     BmVmInstance inst;
     loadInstance(a, i, &inst);
     a->current = i;
+    // The buttons that went down or up (press, release), then tick().
+    if (changed != 0) buttonEvents(g, m, host, &inst, changed);
     bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_tick);
-    // (The box against the player's only for a class that handles touch().)
-    bool touching = bmVmClassHandles(m, inst.classIndex, BM_SCRIPT_EVENT_touch) && touchesPlayer(g, i);
+    // (The box against the player's only for a class that handles touch() or leave().)
+    uint8_t handles = touchHandles(i, m, inst.classIndex);
+    bool leave = (handles & 2) != 0;
+    bool touching = handles != 0 && touchesPlayer(g, i);
     if (touching && !a->touching[i]) bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_touch);
+    else if (!touching && a->touching[i] && leave) bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_leave);
     a->touching[i] = touching;
     bmVmStep(m, host, &inst);
     storeInstance(a, i, &inst);
@@ -2636,9 +2682,116 @@ void bmAttachmentsRoomFrame(BmGame *g)
   BmAttachments *t = &g->attachments;
   if ((t->occupied >> BM_ATTACH_ROOM_FIRST) == 0) return;
   uint32_t started = bmHalCycles();
+  static const uint16_t buttonKeys[] = {
+#define X(name, key) key,
+    BM_ATTACH_BUTTONS(X)
+#undef X
+  };
+  uint16_t changed = (uint16_t)(g->keysNow ^ g->keysBefore);
   for (uint8_t s = BM_ATTACH_ROOM_FIRST; s < BM_ATTACH_SLOTS; s++)
+  {
+    if (t->classKey[s] == 0 || t->cls[s] < 0) continue;
+    // The buttons that went down or up, as the player's attachments get them, then tick().
+    for (uint8_t b = 0; b < sizeof(buttonKeys) / sizeof(buttonKeys[0]) && changed != 0; b++)
+      if ((changed & buttonKeys[b]) && t->buttonName[b] != BM_VM_NONE && t->classKey[s] != 0)
+        slotEvent(g, s, (g->keysNow & buttonKeys[b]) ? BM_SCRIPT_EVENT_press : BM_SCRIPT_EVENT_release, t->buttonName[b]);
     if (t->classKey[s] != 0 && t->cls[s] >= 0) slotFrame(g, s);
+  }
   bm_script_cycles += bmHalCycles() - started;
+}
+
+// touched(object) and untouched(object) for the attachments: the room's named objects the
+// player began or stopped touching (an object's box as for touch(), a Trigger's or other
+// rectangle's). Only while an attachment handles one of them; the room's objects' names'
+// string ids are found when it is entered.
+typedef struct TouchCandidate
+{
+  uint16_t name;            // the object's name's string id
+  int16_t x0, x1, y0, y1;   // a rectangle: touched while x0 < the player's x < x1, y0 < y < y1
+  int8_t actor;             // or the actor whose object it is (-1: none)
+  uint8_t object;
+} TouchCandidate;
+static TouchCandidate s_list[BM_GAME_MAX_OBJECTS];
+static uint8_t s_listCount, s_listActors;
+static int16_t s_listHw, s_listPh;
+static uint8_t s_touched[BM_GAME_MAX_OBJECTS];   // s_list's touched last frame
+static bool s_touchNames;                         // s_list made for this room
+// Whether an attachment handles touched() or untouched(), for the classes attached then.
+static int16_t s_wantCls[BM_ATTACH_SLOTS];
+static uint16_t s_wantOccupied;
+static bool s_want, s_wantKnown;
+
+void bmAttachmentsTouchFrame(BmGame *g)
+{
+  BmAttachments *t = &g->attachments;
+  BmActors *a = &g->actors;
+  // (Looked at again when what is attached changed.)
+  if (!s_wantKnown || s_wantOccupied != t->occupied || memcmp(s_wantCls, t->cls, sizeof(s_wantCls)) != 0)
+  {
+    s_want = false;
+    s_wantOccupied = t->occupied;
+    memcpy(s_wantCls, t->cls, sizeof(s_wantCls));
+    for (uint8_t s = 0; s < BM_ATTACH_SLOTS; s++)
+    {
+      if (t->classKey[s] == 0 || t->cls[s] < 0) continue;
+      uint16_t in = 0;
+      const BmVmModule *m = refModule(a, &a->attachRef[s], (uint16_t)t->cls[s], &in);
+      s_want |= m != NULL && (bmVmClassHandles(m, in, BM_SCRIPT_EVENT_touched) || bmVmClassHandles(m, in, BM_SCRIPT_EVENT_untouched));
+    }
+    s_wantKnown = true;
+  }
+  if (!s_want) return;
+  // The room's named objects that can be touched, worked out when the room is entered, objects
+  // are made, or the player's box changes: an actor's (its box, as touch()) or a rectangle's,
+  // as the range of places of the player's middle that touch it.
+  int16_t hw = g->playerParams.halfWidth, ph = g->playerParams.height;
+  if (!s_touchNames || s_listActors != a->count || s_listHw != hw || s_listPh != ph)
+  {
+    uint16_t count = g->objectCount < BM_GAME_MAX_OBJECTS ? g->objectCount : BM_GAME_MAX_OBJECTS;
+    s_listCount = 0;
+    for (uint16_t o = 0; o < count; o++)
+    {
+      const BmObjectView *v = &g->objects[o];
+      if (v->name == NULL || v->name[0] == 0) continue;
+      TouchCandidate *c = &s_list[s_listCount];
+      c->object = (uint8_t)o;
+      c->actor = -1;
+      for (uint8_t i = 0; i < a->count; i++)
+        if (a->object[i] == o) c->actor = (int8_t)i;
+      if (c->actor < 0)
+      {
+        if (!((v->kind == BM_OBJECT_TRIGGER || v->kind == BM_OBJECT_DOOR || v->kind == BM_OBJECT_OTHER) && v->w != 0 && v->h != 0)) continue;
+        c->x0 = (int16_t)(v->x - hw), c->x1 = (int16_t)(v->x + (int16_t)v->w + hw);
+        c->y0 = v->y, c->y1 = (int16_t)(v->y + (int16_t)v->h + ph);
+      }
+      const char *n = v->name;
+      findStrings(g->pPack, &n, 1, &c->name);
+      if (c->name != BM_VM_NONE) s_listCount++;
+    }
+    if (!s_touchNames) memset(s_touched, 0, sizeof(s_touched));
+    s_touchNames = true;
+    s_listActors = a->count, s_listHw = hw, s_listPh = ph;
+  }
+  int16_t px = (int16_t)BM_FIX_INT(g->player.x), py = (int16_t)BM_FIX_INT(g->player.y);
+  for (uint8_t k = 0; k < s_listCount; k++)
+  {
+    const TouchCandidate *c = &s_list[k];
+    bool touching;
+    if (c->actor >= 0)
+    {
+      uint8_t i = (uint8_t)c->actor;
+      if (a->gone[i]) touching = false;
+      // (bmActorsFrame asked this frame for a class with touch() or leave(): its answer.)
+      else touching = s_handlesModule[i] != NULL && s_handles[i] != 0 ? a->touching[i] != 0 : touchesPlayer(g, i);   // (hidden too, as touch(): a pickup hides itself)
+    }
+    else touching = px > c->x0 && px < c->x1 && py > c->y0 && py < c->y1;
+    if (touching == (s_touched[k] != 0)) continue;
+    s_touched[k] = touching;
+    uint32_t started = bmHalCycles();
+    for (uint8_t s = 0; s < BM_ATTACH_SLOTS; s++)
+      if (t->classKey[s] != 0 && t->cls[s] >= 0) slotEvent(g, s, touching ? BM_SCRIPT_EVENT_touched : BM_SCRIPT_EVENT_untouched, c->name);
+    bm_script_cycles += bmHalCycles() - started;
+  }
 }
 
 void bmAttachmentsLeaveRoom(BmGame *g)
@@ -2648,6 +2801,11 @@ void bmAttachmentsLeaveRoom(BmGame *g)
 
 void bmAttachmentsEnterRoom(BmGame *g)
 {
+  // A new room: its objects are not touched yet (touched() for those the player stands in).
+  memset(s_touched, 0, sizeof(s_touched));
+  s_touchNames = false;
+  s_wantKnown = false;
+  memset(s_handlesModule, 0, sizeof(s_handlesModule));
   const BmObjectView *o = roomObject(g);
   if (o == NULL) return;
   const char *list = bmGameObjectProperty(g, o, "attach");

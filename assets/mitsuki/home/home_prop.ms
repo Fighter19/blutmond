@@ -31,12 +31,17 @@ event spawn() {
     Here = !flag(#MonsterGone);
     play_anim(#monster);
     if !Here { hide(); }
+    gotostate Watching;
   }
+  if Kind == #Switch { gotostate Lamp; }
 }
 
-event tick() {
-  if Kind == #Switch {
-    // (Played when the flag changed: the same animation again would do nothing.)
+// Each kind in a state of its own, so that only those with something to watch run every frame
+// (the katana waits for touch()).
+
+// The switch: as the flag MitsukiLight says (played when it changed).
+state Lamp {
+  event tick() {
     var int on = 0;
     if flag(#MitsukiLight) { on = 1; }
     if on != Shown {
@@ -45,7 +50,11 @@ event tick() {
       else { play_anim(#switch_off); }
     }
   }
-  if Kind == #Monster {
+}
+
+// The thing at the window: there while MonsterGone is off, blinking while anyone talks.
+state Watching {
+  event tick() {
     if flag(#MonsterGone) {
       if Here {
         Here = false;
@@ -62,12 +71,13 @@ event tick() {
   }
 }
 
-// The thing at the window: eyes shut, down below the sill, gone.
+// The thing at the window: eyes shut, down below the sill, gone; then watching for the flag.
 state Ducking {
 begin:
   play_anim(#monster_hush);
   finish_anim();
   hide();
+  gotostate Watching;
 }
 
 event touch() {
