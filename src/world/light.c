@@ -18,6 +18,16 @@
 // script slot takes it), and from ROM a lit room costs about a sixth of a GBA frame.
 #define LIGHT_KERNEL
 
+// Sprite lighting in 16 bits (below): the SNES's processor multiplies 32-bit values slowly.
+#ifndef BM_LIGHT_NARROW
+#ifdef BM_PLATFORM_SNES
+#define BM_LIGHT_NARROW 1
+#else
+#define BM_LIGHT_NARROW 0
+#endif
+#endif
+
+#if !BM_LIGHT_NARROW
 static uint32_t isqrt(uint32_t v)
 {
   uint32_t r = 0, bit = (uint32_t)1 << 30;
@@ -37,6 +47,7 @@ static uint32_t isqrt(uint32_t v)
   }
   return r;
 }
+#endif
 
 // -256..256 from a step of the noise.
 static int32_t noiseAt(uint32_t k)
@@ -84,6 +95,7 @@ static bool s_uiWindows BM_EWRAM_BSS;     // windows 0 and 1 keep the light laye
 static uint16_t s_weights[BM_HAL_SCREEN_HEIGHT] BM_EWRAM_BSS;   // that table
 static int32_t s_builtRow BM_EWRAM_BSS, s_builtScale BM_EWRAM_BSS;   // what it was built for (-1: nothing)
 #endif
+
 // With the colour correction on (video.h): the room's colours and the sprite banks' mixed once
 // (bmColorCorrectMix), so that every frame only the curve goes over what was lit.
 static uint8_t s_roomMixed[16 * 32] BM_EWRAM_BSS;
@@ -427,6 +439,7 @@ static inline __attribute__((always_inline)) void litSlotsWith(uint16_t *out, co
   }
 }
 
+#if !BM_LIGHT_NARROW
 static void LIGHT_KERNEL litSlots(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const LitArgs *a)
 {
   litSlotsWith(out, pal, normals, a, NULL);
@@ -436,6 +449,161 @@ static void LIGHT_KERNEL litSlotsCurved(uint16_t *out, const uint8_t *pal, const
 {
   litSlotsWith(out, pal, normals, a, k);
 }
+#endif
+
+// The same in 16 bits (BM_LIGHT_NARROW): the light's and the half vector's directions as unit
+// vectors of length 128, so that a normal's dot product with them fits into 16 bits; the
+// strength, the light reaching a slot and its colour's share in 8 bits. The scales are those
+// above: only the rounding differs.
+#if BM_LIGHT_NARROW
+typedef struct NarrowSource
+{
+  int16_t lx, ly, lz;            // toward the light, length 128
+  int16_t hx, hy, hz;            // the half vector, length 128
+  uint16_t s4;                   // the light reaching the figure, 64 = 1.0 (0..255)
+} NarrowSource;
+
+typedef struct NarrowArgs
+{
+  uint8_t count;
+  NarrowSource s[BM_LIGHT_MAX_SOURCES];
+  uint16_t lr, lg, lb;           // the light's colour, 256 = full
+  uint16_t ambient;
+  uint16_t red, green, blue;     // 0..31
+} NarrowArgs;
+
+// (dx, dy, dz) * 128 / its length (dx and dy within the light's radius, below 256; dz the
+// light's height).
+static void unit128(int16_t dx, int16_t dy, int16_t dz, int16_t *pX, int16_t *pY, int16_t *pZ)
+{
+  uint16_t ax = (uint16_t)(dx < 0 ? -dx : dx), ay = (uint16_t)(dy < 0 ? -dy : dy), az = (uint16_t)(dz < 0 ? -dz : dz);
+  uint32_t len2 = (uint32_t)(uint16_t)(ax * ax) + (uint16_t)(ay * ay) + (az == 256 ? 65536u : (uint16_t)(az * az));
+  // The square root in 16 bits: of a quarter, doubled, above 65535 (a length's last bit).
+  uint16_t v = (uint16_t)(len2 >> 16 ? len2 >> 2 : len2), root = 0;
+  for (uint16_t bit = 1u << 14; bit != 0; bit >>= 2)
+  {
+    if (v >= root + bit)
+    {
+      v = (uint16_t)(v - (root + bit));
+      root = (uint16_t)((root >> 1) + bit);
+    }
+    else
+    {
+      root >>= 1;
+    }
+  }
+  int16_t len = (int16_t)(len2 >> 16 ? root << 1 : root);
+  if (len == 0) len = 1;
+  *pX = (int16_t)(dx * 128 / len);
+  *pY = (int16_t)(dy * 128 / len);
+  *pZ = (int16_t)(dz * 128 / len);
+}
+
+// In passes, each with one factor for every slot (bmHalMulSet: on the SNES the PPU's multiplier,
+// which then takes one write and one read a product).
+static inline __attribute__((always_inline)) void litSlotsNarrowWith(uint16_t *out, const uint8_t *pal, const uint8_t *normals,
+                                                                     const NarrowArgs *a, const uint8_t *k)
+{
+  static const uint8_t flat[16 * 4] = {
+    0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0,
+    0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0,
+  };
+  const uint8_t *n = normals != NULL ? normals : flat;   // without normals every slot faces the viewer
+  int16_t dot[16];
+  uint16_t t[16], f[3][16];
+  for (uint8_t i = 1; i < 16; i++) t[i] = 0;
+  for (uint8_t j = 0; j < a->count; j++)
+  {
+    const NarrowSource *q = &a->s[j];
+    bmHalMulSet(q->lx);
+    for (uint8_t i = 1; i < 16; i++) dot[i] = bmHalMulBy((int8_t)n[i * 4]);
+    bmHalMulSet(q->ly);
+    for (uint8_t i = 1; i < 16; i++) dot[i] = (int16_t)(dot[i] + bmHalMulBy((int8_t)n[i * 4 + 1]));
+    bmHalMulSet(q->lz);
+    for (uint8_t i = 1; i < 16; i++) dot[i] = (int16_t)(dot[i] + bmHalMulBy((int8_t)n[i * 4 + 2]));
+    bmHalMulSet((int16_t)q->s4);
+    for (uint8_t i = 1; i < 16; i++)
+    {
+      int16_t nl = (int16_t)(dot[i] >> 6);   // 256 = 1.0
+      if (nl <= 0) continue;
+      if (nl > 255) nl = 255;
+      t[i] = (uint16_t)(t[i] + ((uint16_t)bmHalMulBy((int8_t)(nl >> 1)) >> 5));
+    }
+  }
+  // Each colour's share: the ambient and the light's colour × what reaches the slot (256 = 1.0).
+  const uint16_t light[3] = {a->lr, a->lg, a->lb};
+  for (uint8_t ch = 0; ch < 3; ch++)
+  {
+    bmHalMulSet((int16_t)light[ch]);
+    for (uint8_t i = 1; i < 16; i++)
+    {
+      uint16_t tl = t[i] > 1023 ? 255 : t[i] >> 2;
+      uint16_t v = (uint16_t)(a->ambient + ((uint16_t)bmHalMulBy((int8_t)(tl >> 1)) >> 5));
+      f[ch][i] = v > 256 ? 256 : v;
+    }
+  }
+  out[0] = 0;
+  for (uint8_t i = 1; i < 16; i++)
+  {
+    uint16_t c = (uint16_t)(pal[i * 2] | pal[i * 2 + 1] << 8);
+    uint8_t flags = normals != NULL ? normals[i * 4 + 3] : 0;
+    if (flags & BM_SPRITE_SLOT_EMISSIVE)
+    {
+      out[i] = (uint16_t)(k != NULL ? (uint16_t)(k[c & 31] | k[(c >> 5) & 31] << 5 | k[(c >> 10) & 31] << 10) : c);
+      continue;
+    }
+    uint16_t ch[3];
+    for (uint8_t e = 0; e < 3; e++)
+    {
+      bmHalMulSet((int16_t)f[e][i]);
+      ch[e] = (uint16_t)((uint16_t)(bmHalMulBy((int8_t)((c >> (5 * e)) & 31)) + 128) >> 8);
+    }
+    for (uint8_t j = 0; j < a->count && (flags & BM_SPRITE_SLOT_SHINY); j++)
+    {
+      const NarrowSource *q = &a->s[j];
+      bmHalMulSet(q->hx);
+      int16_t d = bmHalMulBy((int8_t)n[i * 4]);
+      bmHalMulSet(q->hy);
+      d = (int16_t)(d + bmHalMulBy((int8_t)n[i * 4 + 1]));
+      bmHalMulSet(q->hz);
+      d = (int16_t)(d + bmHalMulBy((int8_t)n[i * 4 + 2]));
+      int16_t nh = (int16_t)(d >> 6);   // 256 = 1.0
+      if (nh <= 0) continue;
+      uint16_t sp = nh > 255 ? 255 : (uint16_t)nh;
+      for (uint8_t e = 0; e < 3; e++)   // ^8
+      {
+        bmHalMulSet((int16_t)sp);
+        sp = (uint16_t)bmHalMulBy((int8_t)(sp >> 1)) >> 7;
+      }
+      bmHalMulSet((int16_t)q->s4);
+      sp = (uint16_t)bmHalMulBy((int8_t)(sp >> 1)) >> 5;
+      bmHalMulSet((int16_t)sp);
+      ch[0] = (uint16_t)(ch[0] + ((uint16_t)bmHalMulBy((int8_t)a->red) >> 8));
+      ch[1] = (uint16_t)(ch[1] + ((uint16_t)bmHalMulBy((int8_t)a->green) >> 8));
+      ch[2] = (uint16_t)(ch[2] + ((uint16_t)bmHalMulBy((int8_t)a->blue) >> 8));
+    }
+    uint16_t r = ch[0] > 31 ? 31 : ch[0], gr = ch[1] > 31 ? 31 : ch[1], b = ch[2] > 31 ? 31 : ch[2];
+    if (k != NULL) r = k[r], gr = k[gr], b = k[b];
+    out[i] = (uint16_t)(r | gr << 5 | b << 10);
+  }
+}
+
+static void LIGHT_KERNEL litSlotsNarrow(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const NarrowArgs *a)
+{
+  litSlotsNarrowWith(out, pal, normals, a, NULL);
+}
+
+static void LIGHT_KERNEL litSlotsNarrowCurved(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const NarrowArgs *a, const uint8_t *k)
+{
+  litSlotsNarrowWith(out, pal, normals, a, k);
+}
+
+// The last directions worked out (litBank), and for what; valid within one presentSprites.
+static NarrowArgs s_narrowArgs BM_EWRAM_BSS;
+static int32_t s_argsX, s_argsY, s_argsFall[BM_LIGHT_MAX_SOURCES], s_argsNow;
+static uint8_t s_argsFlip;
+static bool s_argsValid;
+#endif
 
 // --- The room ----------------------------------------------------------------------------------
 
@@ -604,7 +772,11 @@ static int32_t reach(const BmGame *g, int32_t x, int32_t y, uint8_t source)
 {
   const BmLight *l = &g->light;
   int32_t dx = l->sx[source] - x, dy = l->sy[source] - y;
-  int32_t d2 = dx * dx + dy * dy, r2 = (int32_t)l->radius * l->radius;
+  // Out of the square around the light: out of its circle, without multiplying. Within it the
+  // distances are below 256 (the radius is a byte), their squares 16-bit.
+  uint16_t ax = (uint16_t)(dx < 0 ? -dx : dx), ay = (uint16_t)(dy < 0 ? -dy : dy);
+  if (dx <= -(int32_t)l->radius || dx >= l->radius || dy <= -(int32_t)l->radius || dy >= l->radius) return 0;
+  int32_t d2 = (int32_t)(uint16_t)(ax * ax) + (uint16_t)(ay * ay), r2 = (int32_t)(uint16_t)(l->radius * l->radius);
   if (d2 >= r2 || shadowedCached(g, x, y, source)) return 0;
   int32_t f = 256 - d2 * 256 / r2;
   return f * f >> 8;
@@ -618,6 +790,40 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
   const BmLight *l = &g->light;
   const BmSpriteSheet *s = &g->sheets[g->bankSheet[bank]];
   uint8_t palette = g->bankPalette[bank] < s->paletteCount ? g->bankPalette[bank] : 0;
+#if BM_LIGHT_NARROW
+  // The figures that share a place (the player's layers) share the light's directions, within
+  // one frame's lighting (presentSprites: the lights may move between frames).
+  #define a s_narrowArgs
+  uint8_t flip = (uint8_t)(mirrored | upsideDown << 1);
+  bool fresh = !s_argsValid || s_argsX != x || s_argsY != y || s_argsFlip != flip || s_argsNow != l->now;
+  for (uint8_t k = 0; k < l->sourceCount && !fresh; k++) fresh = s_argsFall[k] != fall[k];
+  if (fresh)
+  {
+    s_argsValid = true;
+    s_argsX = x, s_argsY = y, s_argsFlip = flip, s_argsNow = l->now;
+    a.count = 0;
+    for (uint8_t k = 0; k < l->sourceCount; k++)
+    {
+      s_argsFall[k] = fall[k];
+      if (fall[k] == 0) continue;
+      NarrowSource *q = &a.s[a.count++];
+      int16_t dx = (int16_t)(mirrored ? x - l->sx[k] : l->sx[k] - x), dy = (int16_t)(upsideDown ? y - l->sy[k] : l->sy[k] - y);
+      dx = dx > 255 ? 255 : dx < -255 ? -255 : dx;
+      dy = dy > 255 ? 255 : dy < -255 ? -255 : dy;
+      unit128(dx, dy, (int16_t)l->height, &q->lx, &q->ly, &q->lz);
+      unit128(q->lx, q->ly, (int16_t)(q->lz + 128), &q->hx, &q->hy, &q->hz);
+      int32_t strength = fall[k] * l->now >> 8;
+      q->s4 = (uint16_t)(strength >= 1023 ? 255 : strength < 0 ? 0 : strength >> 2);
+    }
+    a.lr = (uint16_t)(l->red * 256 / 31);
+    a.lg = (uint16_t)(l->green * 256 / 31);
+    a.lb = (uint16_t)(l->blue * 256 / 31);
+    a.ambient = l->ambient;
+    a.red = l->red;
+    a.green = l->green;
+    a.blue = l->blue;
+  }
+#else
   LitArgs a;
   a.count = 0;
   for (uint8_t k = 0; k < l->sourceCount; k++)
@@ -643,6 +849,7 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
   a.red = l->red;
   a.green = l->green;
   a.blue = l->blue;
+#endif
   uint16_t out[16];
   const BmColorCorrection *cc = bmPaletteCorrection();
   const uint8_t *pal = s->pPalette + palette * 32;
@@ -656,8 +863,14 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
     }
     pal = s_objMixed[bank];
   }
+#if BM_LIGHT_NARROW
+  if (cc != NULL) litSlotsNarrowCurved(out, pal, s->pNormals, &a, cc->curve);
+  else litSlotsNarrow(out, pal, s->pNormals, &a);
+#undef a
+#else
   if (cc != NULL) litSlotsCurved(out, pal, s->pNormals, &a, cc->curve);
   else litSlots(out, pal, s->pNormals, &a);
+#endif
   bmPaletteWriteRaw((uint16_t)(BM_HAL_PALETTE_OBJ_OFFSET + bank * 16), out, 16);
 }
 
@@ -665,22 +878,30 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
 // intensity): the same again, it is not lit again. 0xFFFFFFFF: nothing yet.
 static uint32_t s_objLitAt[BM_GAME_BANKS] BM_EWRAM_BSS, s_objLitFor[BM_GAME_BANKS] BM_EWRAM_BSS;
 
+// Whether a bank's sheet has only emissive slots (s_glow), and for which sheet (0xFF: none yet).
+static uint8_t s_glowSheet[BM_GAME_BANKS] BM_EWRAM_BSS;
+static bool s_glow[BM_GAME_BANKS] BM_EWRAM_BSS;
+
 // The flicker's steps for the sprites (in every mode; the palette mode's are the same).
 static int32_t s_spriteStepAt[BM_LIGHT_CACHE_STEPS] BM_EWRAM_BSS;
 
 static void presentSprites(BmGame *g)
 {
   BmLight *l = &g->light;
+#if BM_LIGHT_NARROW
+  s_argsValid = false;
+#endif
   // A flickering light lights the sprites in the steps the palette mode shows the room in (in
   // every mode, so they are lit alike): a bank is lit again only when the step changes.
   int32_t now = l->now;
   if (l->flicker != 0)
   {
     int32_t best = 0;
-    for (int32_t k = 0; k < BM_LIGHT_CACHE_STEPS; k++)
+    for (uint8_t k = 0; k < BM_LIGHT_CACHE_STEPS; k++)
     {
-      int32_t at = s_spriteStepAt[k];
-      int32_t d = at - now, e = best - now;
+      // (An intensity is below 1024: 16 bits.)
+      int16_t at = (int16_t)s_spriteStepAt[k];
+      int16_t d = (int16_t)(at - now), e = (int16_t)(best - now);
       if (k == 0 || (d < 0 ? -d : d) < (e < 0 ? -e : e)) best = at;
     }
     l->now = best;
@@ -704,14 +925,25 @@ static void presentSprites(BmGame *g)
       // The nearest actor drawn with this bank's sheet (figures sharing a bank share its light).
       int32_t best = -1;
       const BmActors *a = &g->actors;
-      for (uint8_t i = 0; i < a->count; i++)
+      // (One actor drawn with the sheet, the usual: it, without measuring.)
+      uint8_t shown = 0, only = 0;
+      for (uint8_t i = 0; i < a->count && shown < 2; i++)
+        if (a->sheet[i] == sheet && !a->hidden[i]) shown++, only = i;
+      if (shown == 1)
+        best = 0, x = BM_FIX_INT(a->x[only]), y = BM_FIX_INT(a->y[only]) - 8, mirrored = a->facing[only] < 0, upsideDown = false;
+      for (uint8_t i = 0; i < a->count && shown > 1; i++)
       {
         if (a->sheet[i] != sheet || a->hidden[i]) continue;
         int32_t ax = BM_FIX_INT(a->x[i]), ay = BM_FIX_INT(a->y[i]) - 8;
         int32_t d = 0x7FFFFFFF;
         for (uint8_t k = 0; k < l->sourceCount; k++)
         {
-          int32_t e = (ax - l->sx[k]) * (ax - l->sx[k]) + (ay - l->sy[k]) * (ay - l->sy[k]);
+          // Each side's distance at most 255, its square 16-bit: one farther on a side is out of
+          // every light (the radius is a byte), and farther than any one within.
+          int32_t ex = ax - l->sx[k], ey = ay - l->sy[k];
+          uint16_t ux = (uint16_t)(ex < -255 || ex > 255 ? 255 : ex < 0 ? -ex : ex);
+          uint16_t uy = (uint16_t)(ey < -255 || ey > 255 ? 255 : ey < 0 ? -ey : ey);
+          int32_t e = (int32_t)(uint16_t)(ux * ux) + (uint16_t)(uy * uy);
           if (e < d) d = e;
         }
         if (best < 0 || d < best) best = d, x = ax, y = ay, mirrored = a->facing[i] < 0, upsideDown = false;
@@ -726,13 +958,16 @@ static void presentSprites(BmGame *g)
     for (uint8_t k = 0; k < l->sourceCount; k++) dark &= fall[k] == 0;
     // A sheet whose every slot is emissive (a flame) is as drawn whatever the light: like a
     // bank out of the light, written once.
-    const BmSpriteSheet *sh = &g->sheets[sheet];
-    if (sh->pNormals != NULL)
+    // (Looked at when the bank's sheet changes.)
+    if (s_glowSheet[b] != (uint8_t)sheet)
     {
-      bool glow = true;
+      const BmSpriteSheet *sh = &g->sheets[sheet];
+      bool glow = sh->pNormals != NULL;
       for (uint8_t i = 1; i < 16 && glow; i++) glow = (sh->pNormals[i * 4 + 3] & BM_SPRITE_SLOT_EMISSIVE) != 0;
-      dark |= glow;
+      s_glowSheet[b] = (uint8_t)sheet;
+      s_glow[b] = glow;
     }
+    dark |= s_glow[b];
     if (dark && same && (l->objDark & (1u << b))) continue;
     // (The place in steps of 4 pixels: the light changes too little over fewer to be seen, and
     // a figure running is lit again every other frame, not every one.)
@@ -777,6 +1012,7 @@ void bmLightPresent(BmGame *g)
     if (cc != NULL && l->mode == BM_LIGHT_PALETTE)
       mixColours(s_roomMixed, l->pPalette, (uint32_t)(l->paletteBanks < 16 ? l->paletteBanks : 16) * 16, cc);
     memset(s_objMixedSheet, 0xFF, sizeof(s_objMixedSheet));
+    memset(s_glowSheet, 0xFF, sizeof(s_glowSheet));
     memset(s_objLitAt, 0xFF, sizeof(s_objLitAt));
     memset(s_objLitFor, 0xFF, sizeof(s_objLitFor));
     int32_t base = (int32_t)l->intensity * 4, span = base * (int32_t)l->flicker / 255;

@@ -74,9 +74,15 @@ Sprites are lit by the direction they face, as on the GBA.
   192 to 194 of the screen's), up from 12: the scripts are compiled into the ROM as C (the
   cooker's `--script-c`, `BM_NATIVE_STATIC`), story flags keep their names' hashes, the light
   works out its flicker steps once a room, and the compiler and runtime multiply and copy
-  faster. What is left is spread thin: scripts and their host about a quarter, the light and
-  the sprites a sixth each, the player's physics a tenth. `snesrun --profile --calls` with
-  `snesprof`, and a build with `-g` and `llvm-symbolizer`, show where.
+  faster. Sprites are lit in 16 bits (light.c, `BM_LIGHT_NARROW`: directions as vectors of
+  length 128, products by one factor at a time with the PPU's multiplier, `bmHalMulSet`), a
+  bank lit again costing about a third of a frame where it cost two; the PC's exact lighting
+  and this one differ by at most two steps of 31 in a few colours. Work in a game frame, in
+  NTSC frames: test level 1.7, rural street 2.6, shrine path 2.4, torch hall 2.5, park 3.0,
+  Mitsuki's home 3.0, riverside 4.1. What is left is spread thin: scripts and their host, the
+  sprites, the player's physics. `snesrun --profile` with `snesprof`, and a build with `-g`
+  and `llvm-symbolizer`, show where (`--calls` adds who calls what, but slows the program it
+  measures: its cycles are not the game's).
 - **Sound.** The sound processor plays the songs itself: `src/hal/snes/sound_spc.s` (SPC700,
   assembled by `tools/spcasm.py`) is the engine's sequencer, envelopes, layers and fades, and
   `tools/snes_sound.py` makes the image it runs from: the program, the samples as BRR (the
