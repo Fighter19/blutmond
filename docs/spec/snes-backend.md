@@ -77,8 +77,14 @@ Sprites are lit by the direction they face, as on the GBA.
   faster. What is left is spread thin: scripts and their host about a quarter, the light and
   the sprites a sixth each, the player's physics a tenth. `snesrun --profile --calls` with
   `snesprof`, and a build with `-g` and `llvm-symbolizer`, show where.
-- **Sound.** `src/hal/snes/sound_snes.c` is the sound engine's interface doing nothing. The
-  engine mixes samples for the GBA; the SNES needs a player for its sound processor.
+- **Sound.** The sound processor plays the songs itself: `src/hal/snes/sound_spc.s` (SPC700,
+  assembled by `tools/spcasm.py`) is the engine's sequencer, envelopes, layers and fades, and
+  `tools/snes_sound.py` makes the image it runs from: the program, the samples as BRR (the
+  engine's waves and noise sampled), every song of the pack as data for it, the echo buffer at
+  the top. `sound_snes.c` loads it once at start-up (the boot program places a 50-byte loader
+  that takes three bytes a handshake: about 0.9 s) and sends commands through the four ports.
+  Pitches and timing are the PC's (checked on a recording from bsnes). Not played: a room's
+  acoustics and the effects' echo (the DSP has one echo, the music song's), the editor's preview.
 - The live link, the debugger: stubs.
 - **Puddles** reflect through a background of their own: not shown; the puddle is a dark hole.
 - Line scroll. A room's third layer, a foreground, is painted over its main layer by the

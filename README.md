@@ -29,7 +29,7 @@ The research notes and the plan are in [docs/PLAN.md](docs/PLAN.md), the specifi
 | `src/hal/public/hal.h` | hardware abstraction layer: the only interface to a platform |
 | `src/hal/host/` | host back end: the GBA's memories and video state as plain data (tests, editor) |
 | `src/hal/gba/` | GBA back end: registers, start code, linker scripts for cartridge and multiboot |
-| `src/hal/snes/` | SNES back end, a first one: the video API on the SNES's PPU, the HAL, no sound yet ([docs/spec/snes-backend.md](docs/spec/snes-backend.md)); `apps/game_snes` is its game loop, `tools/build_snes.sh` builds it |
+| `src/hal/snes/` | SNES back end, a first one: the video API on the SNES's PPU, the HAL, sound on the SPC700 ([docs/spec/snes-backend.md](docs/spec/snes-backend.md)); `apps/game_snes` is its game loop, `tools/build_snes.sh` builds it |
 | `editor/` | the editor (`bmeditor`, on [ose-ui](https://github.com/Fighter19/ose-ui) with SDL3 and GLES 2) |
 | `apps/` | small programs: `backdrop` (smallest), `scene_test` (test scene for the video API), `room_viewer` (shows a cooked room), `game` (the test level, playable; `game_autoplay` plays itself) |
 | `assets/` | `engine/` (Tiled tilesets for collision and materials), `test_room/` (own test room), `mitsuki/` (a playable character rendered in Blender) |
