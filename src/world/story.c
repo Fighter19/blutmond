@@ -329,6 +329,42 @@ static uint16_t layerCell(const BmRoomLayer *l, int32_t x, int32_t y)
   return bmRead16(l->pEntries + ((uint32_t)y * l->width8 + (uint32_t)x) * 2u);
 }
 
+
+#ifdef BM_PLATFORM_SNES
+// A tile in the SNES's 4-bit format (rows of bit planes 0 and 1, then of 2 and 3; bit 7 the
+// left pixel) to 4-bit pixels, two a byte, the left one low (the GBA's), and back.
+static void planarToNibbles(uint8_t *t)
+{
+  uint8_t out[32];
+  for (uint8_t y = 0; y < 8; y++)
+    for (uint8_t x = 0; x < 8; x++)
+    {
+      uint8_t bit = (uint8_t)(0x80 >> x);
+      uint8_t v = (uint8_t)(((t[y * 2] & bit) ? 1 : 0) | ((t[y * 2 + 1] & bit) ? 2 : 0) | ((t[16 + y * 2] & bit) ? 4 : 0) |
+                            ((t[16 + y * 2 + 1] & bit) ? 8 : 0));
+      uint8_t *b = &out[y * 4 + x / 2];
+      *b = (x & 1) ? (uint8_t)((*b & 0x0F) | v << 4) : (uint8_t)((*b & 0xF0) | v);
+    }
+  memcpy(t, out, 32);
+}
+
+static void nibblesToPlanar(uint8_t *t)
+{
+  uint8_t out[32];
+  memset(out, 0, sizeof(out));
+  for (uint8_t y = 0; y < 8; y++)
+    for (uint8_t x = 0; x < 8; x++)
+    {
+      uint8_t b = t[y * 4 + x / 2], v = (x & 1) ? (uint8_t)(b >> 4) : (uint8_t)(b & 15), bit = (uint8_t)(0x80 >> x);
+      if (v & 1) out[y * 2] |= bit;
+      if (v & 2) out[y * 2 + 1] |= bit;
+      if (v & 4) out[16 + y * 2] |= bit;
+      if (v & 8) out[16 + y * 2 + 1] |= bit;
+    }
+  memcpy(t, out, 32);
+}
+#endif
+
 static void snowCaps(BmGame *g)
 {
   const BmRoom *r = &g->room;
@@ -385,6 +421,9 @@ static void snowCaps(BmGame *g)
     s_snowWhite[bank] = white;
     uint8_t px[32];
     memcpy(px, tiles + 4 + caps[k].tile * 32u, 32);
+#ifdef BM_PLATFORM_SNES
+    planarToNibbles(px);   // (a pack for the SNES has its tiles in bit planes)
+#endif
     for (int32_t x = 0; x < 8; x++)
     {
       int32_t deep = (x * 5 + caps[k].tile) % 3 == 0 ? 4 : 3;
@@ -397,6 +436,9 @@ static void snowCaps(BmGame *g)
         deep--;
       }
     }
+#ifdef BM_PLATFORM_SNES
+    nibblesToPlanar(px);
+#endif
     bmTilesLoadBg(0, caps[k].tile, px, 32);
   }
 }

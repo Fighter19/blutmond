@@ -375,6 +375,8 @@ void bmPaletteLoadObj(uint16_t first, const BmColor *pColors, uint16_t count)
 
 static BmResult uiTiles(uint16_t tileIndex, const uint8_t *pData, uint32_t size);
 
+static bool stageTiles(uint16_t address, const void *pData, uint32_t size);
+
 BmResult bmTilesLoadBg(uint8_t charBlock, uint16_t tileIndex, const void *pData, uint32_t size)
 {
   if (charBlock == UI_CHAR_BLOCK) return uiTiles(tileIndex, pData, size);
@@ -383,6 +385,9 @@ BmResult bmTilesLoadBg(uint8_t charBlock, uint16_t tileIndex, const void *pData,
   {
     return BM_ERROR_INVALID_ARGUMENT;
   }
+  // A few tiles (snow on the ground, story.c) wait for the vertical blank as sprite tiles do;
+  // more (a room's) are written at once with the screen off.
+  if (size <= 256 && stageTiles((uint16_t)(offset >> 1), pData, size)) return BM_SUCCESS;
   blank();
   snes_vram_write((uint16_t)(offset >> 1), pData, (uint16_t)size);
   return BM_SUCCESS;
@@ -460,6 +465,17 @@ static void objJob(uint16_t address, uint32_t source, uint16_t size)
   s_objJobSource[j] = source;
   s_objJobSize[j] = size;
   s_objBytes = (uint16_t)(s_objBytes + size);
+}
+
+// Tiles copied into the stage, written in the vertical blank. False if they do not fit there.
+static bool stageTiles(uint16_t address, const void *pData, uint32_t size)
+{
+  if (!objCanWait(size) || size > (uint32_t)(OBJ_STAGE - s_objStaged)) return false;
+  uint8_t *to = s_objStage + s_objStaged;
+  memcpy(to, pData, size);
+  objJob(address, (uint32_t)(uintptr_t)to, (uint16_t)size);
+  s_objStaged = (uint16_t)(s_objStaged + size);
+  return true;
 }
 
 BmResult bmTilesLoadObj(uint16_t tileIndex, const void *pData, uint32_t size)
@@ -1363,8 +1379,16 @@ static int32_t countBad(void)
   return bad;
 }
 
-// The screen as the game has it again (after a test switched it off or dark).
+// After a test: the screen stays off until the tests are over (testsOver), so that it does not
+// flicker between them.
 static void testDone(void)
+{
+  snes_wait_vblank();
+  REG_INIDISP = 0x80;
+}
+
+// The screen as the game has it again.
+static void testsOver(void)
 {
   snes_wait_vblank();
   if (!s_blanked)
@@ -1577,6 +1601,8 @@ bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
     *pFailed = 0;
     return true;
   case 9: *pName = "CGRAM"; *pFailed = testCgram(); return true;
-  default: return false;
+  default:
+    testsOver();
+    return false;
   }
 }
