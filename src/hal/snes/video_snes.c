@@ -39,6 +39,7 @@
 #include "ppu.h"
 
 #include <snes.h>
+#include <stddef.h>
 #include <string.h>
 
 #define OFFSET_X 8
@@ -59,9 +60,10 @@ static bool s_pal;
 
 // A hardware sprite's place (x in the low byte, y in the high) and its tile and attributes.
 typedef struct { uint16_t place, tile; } OamEntry;
-static union { uint8_t b[OAM_SPRITES * 4 + OAM_SPRITES / 4]; OamEntry e[OAM_SPRITES]; } s_oamMemory BM_EWRAM_BSS;
-#define s_oam s_oamMemory.b
-#define s_oamEntries s_oamMemory.e
+// (bm_snes_oam: oam_build.s writes it.)
+union BmSnesOam { uint8_t b[OAM_SPRITES * 4 + OAM_SPRITES / 4]; OamEntry e[OAM_SPRITES]; } bm_snes_oam BM_EWRAM_BSS;
+#define s_oam bm_snes_oam.b
+#define s_oamEntries bm_snes_oam.e
 static BmSprite s_sprites[BM_SPRITE_COUNT] BM_EWRAM_BSS;
 static bool s_spritesDirty;
 // Sprites from here on have never been shown.
@@ -793,7 +795,17 @@ static const uint8_t s_tilesHigh[3][4] = { { 1, 2, 4, 8 }, { 1, 1, 2, 4 }, { 2, 
 // one. (Tile numbers and places step from tile to tile; two bytes are stored at a time.)
 extern const uint8_t bm_snes_obj_palette[16];   // (hal_snes.c)
 
-static void buildOam(void)
+// (oam_build.s: the entries. It reads BmSprite at these places.)
+uint16_t bm_snes_build_oam(const BmSprite *pSprites, uint16_t end, uint16_t visible, uint8_t *pOam);
+_Static_assert(offsetof(BmSprite, y) == 2 && offsetof(BmSprite, shape) == 4 && offsetof(BmSprite, size) == 6 &&
+               offsetof(BmSprite, tile) == 7 && offsetof(BmSprite, paletteBank) == 9 && offsetof(BmSprite, priority) == 10 &&
+               offsetof(BmSprite, hflip) == 12 && offsetof(BmSprite, vflip) == 13 && offsetof(BmSprite, visible) == 14 &&
+               offsetof(BmSprite, mode) == 15 && offsetof(BmSprite, affine) == 17 && sizeof(BmSprite) == 18, "oam_build.s");
+
+#ifdef BM_OAM_TEST
+#include <stdio.h>
+// (A test build: the C version of oam_build.s, compared every frame.)
+static uint8_t buildOamC(void)
 {
   uint8_t used = 0;
   memset(s_oam + OAM_SPRITES * 4, 0, OAM_SPRITES / 4);
@@ -863,6 +875,50 @@ static void buildOam(void)
         used++;
       }
     }
+  }
+  (void)fl; (void)ft; (void)fr; (void)fb;
+  return used;
+}
+#endif
+
+static void buildOam(void)
+{
+  memset(s_oam + OAM_SPRITES * 4, 0, OAM_SPRITES / 4);
+  uint8_t used = (uint8_t)bm_snes_build_oam(s_sprites, s_spriteEnd, s_visibleCount, s_oam);
+#ifdef BM_OAM_TEST
+  {
+    static uint8_t s_asm[OAM_SPRITES * 4 + OAM_SPRITES / 4];
+    static uint32_t s_frames, s_bad;
+    memcpy(s_asm, s_oam, sizeof(s_asm));
+    memset(s_oam + OAM_SPRITES * 4, 0, OAM_SPRITES / 4);
+    uint8_t usedC = buildOamC();
+    bool same = usedC == used && memcmp(s_asm, s_oam, (size_t)used * 4) == 0 && memcmp(s_asm + 512, s_oam + 512, 32) == 0;
+    if (!same && s_bad++ < 3) printf("oam test: frame %lu differs (C %u entries, asm %u)\n", (unsigned long)s_frames, (unsigned)usedC, (unsigned)used);
+    if ((++s_frames & 255) == 0) printf("oam test: %lu frames, %lu differ\n", (unsigned long)s_frames, (unsigned long)s_bad);
+  }
+#endif
+  // Where the sprites in front of the UI are (priority 0): a box around them.
+  int16_t fl = 255, ft = 255, fr = 0, fb = 0;
+  const BmSprite *s = s_sprites;
+  uint8_t left = s_visibleCount;
+  for (uint8_t i = 0; left != 0 && i < s_spriteEnd; i++, s++)
+  {
+    if (!s->visible) continue;
+    left--;
+    if (s->priority != 0 || s->mode == BM_SPRITE_OBJ_WINDOW) continue;
+    uint8_t wide = s_tilesWide[s->shape][s->size], high = s_tilesHigh[s->shape][s->size];
+    int16_t sx = (int16_t)(s->x + OFFSET_X), sy = (int16_t)(s->y + OFFSET_Y);
+    if (s->affine != 0)
+    {
+      sx = (int16_t)(sx + wide * 4);
+      sy = (int16_t)(sy + high * 4);
+    }
+    if (sx <= -8 * (int16_t)wide || sx >= 256 || sy <= -8 * (int16_t)high || sy >= 224) continue;
+    int16_t l = (int16_t)(sx - OFFSET_X), t = (int16_t)(sy - OFFSET_Y), r = (int16_t)(l + wide * 8), b = (int16_t)(t + high * 8);
+    if (l < fl) fl = l;
+    if (t < ft) ft = t;
+    if (r > fr) fr = r;
+    if (b > fb) fb = b;
   }
   if (fr <= fl) fl = fr = ft = fb = 0;
   s_front[0] = (uint8_t)(fl < 0 ? 0 : fl > 240 ? 240 : fl);
