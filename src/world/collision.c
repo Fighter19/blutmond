@@ -118,10 +118,81 @@ static int32_t scaledHeight(const BmCollision *pCollision, uint8_t b0, int32_t x
 
 static int32_t cellFloor(const BmCollision *pCollision, int32_t x, int32_t yFrom, int32_t yTo, bool jumpThrough);
 
+#ifdef BM_PLATFORM_SNES
+// In 16 bits (the SNES; the same results): places within NEAR of the room's origin, a copy for
+// each cell size (8 << 1, 16 << 0: SHIFT 3 or 4), so that a place's cell is a shift by a
+// constant, not by the cell size (a loop of 32-bit shifts).
+#define NEAR 16384
+static inline bool near16(int32_t v)
+{
+  return v >= -NEAR && v < NEAR;
+}
+
+// The cell's first byte at (cx, cy), as bmCollisionCell gives it.
+static inline __attribute__((always_inline)) uint8_t cell16(const BmCollision *c, int16_t cx, int16_t cy)
+{
+  if (c->overrideCount == 0 && cx >= 0 && cy >= 0 && cx < (int16_t)c->width && cy < (int16_t)c->height)
+    return c->pCells[(uint16_t)(((uint16_t)cy * c->width + (uint16_t)cx) * 2u)];
+  uint8_t b0, material;
+  bmCollisionCell(c, cx, cy, &b0, &material);
+  return b0;
+}
+
+// The height of the cell's shape at pixel x (scaledHeight).
+static inline __attribute__((always_inline)) int16_t height16(uint8_t b0, int16_t x, uint8_t shift)
+{
+  int16_t lx = (int16_t)(x & ((1 << shift) - 1));
+  int16_t h = bmShapeHeight(b0, shift == 4 ? lx : lx * 2);
+  return shift == 4 ? h : h >> 1;
+}
+
+static inline __attribute__((always_inline)) int32_t cellFloor16(const BmCollision *c, int16_t x, int16_t yFrom, int16_t yTo, bool jumpThrough,
+                                                                 uint8_t shift)
+{
+  int16_t cs = (int16_t)(1 << shift), cx = (int16_t)(x >> shift), cyEnd = (int16_t)(yTo >> shift);
+  for (int16_t cy = (int16_t)(yFrom >> shift); cy <= cyEnd; cy++)
+  {
+    uint8_t b0 = cell16(c, cx, cy);
+    if ((b0 & 15) == BM_SHAPE_EMPTY || (b0 & BM_CELL_VFLIP)) continue;
+    bool top = (b0 & BM_CELL_SOLID_TOP) != 0, sides = (b0 & BM_CELL_SOLID_SIDES) != 0;
+    if (!top || (!sides && !jumpThrough)) continue;
+    int16_t h = (b0 & 15) == BM_SHAPE_HALF_TOP ? 0 : height16(b0, x, shift);
+    if (h == 0) continue;
+    int16_t surface = (int16_t)((cy * cs) + cs - h);
+    if (surface >= yFrom && surface <= yTo) return surface;
+  }
+  return INT32_MAX;
+}
+
+static inline __attribute__((always_inline)) bool solidSides16(const BmCollision *c, int16_t x, int16_t y, uint8_t shift)
+{
+  int16_t cs = (int16_t)(1 << shift), cy = (int16_t)(y >> shift);
+  uint8_t b0 = cell16(c, (int16_t)(x >> shift), cy);
+  if (!(b0 & BM_CELL_SOLID_SIDES) || (b0 & 15) == BM_SHAPE_EMPTY) return false;
+  int16_t h = height16(b0, x, shift), ly = (int16_t)(y - (cy * cs));
+  bool fromTop = (b0 & BM_CELL_VFLIP) != 0 || (b0 & 15) == BM_SHAPE_HALF_TOP;
+  return fromTop ? ly < h : ly >= cs - h;
+}
+
+static inline __attribute__((always_inline)) bool solidPlatform16(const BmCollision *c, int16_t x, int16_t y, uint8_t shift)
+{
+  int16_t cs = (int16_t)(1 << shift), cy = (int16_t)(y >> shift);
+  uint8_t b0 = cell16(c, (int16_t)(x >> shift), cy);
+  if (!(b0 & BM_CELL_SOLID_TOP) || (b0 & BM_CELL_SOLID_SIDES) || (b0 & 15) == BM_SHAPE_EMPTY || (b0 & BM_CELL_VFLIP)) return false;
+  return y - (cy * cs) >= cs - height16(b0, x, shift);
+}
+#endif
+
 int32_t bmCollisionFloor(const BmCollision *pCollision, int32_t x, int32_t yFrom, int32_t yTo, bool jumpThrough)
 {
   // The cells' floor, or a solid box's top in the column if that is higher.
+#ifdef BM_PLATFORM_SNES
+  int32_t floor = !(near16(x) && near16(yFrom) && near16(yTo)) ? cellFloor(pCollision, x, yFrom, yTo, jumpThrough)
+                  : pCollision->cellSize == 16 ? cellFloor16(pCollision, (int16_t)x, (int16_t)yFrom, (int16_t)yTo, jumpThrough, 4)
+                                               : cellFloor16(pCollision, (int16_t)x, (int16_t)yFrom, (int16_t)yTo, jumpThrough, 3);
+#else
   int32_t floor = cellFloor(pCollision, x, yFrom, yTo, jumpThrough);
+#endif
   for (uint8_t k = 0; k < pCollision->boxCount; k++)
   {
     const BmSolidBox *b = &pCollision->pBoxes[k];
@@ -202,6 +273,10 @@ bool bmCollisionSolidSides(const BmCollision *pCollision, int32_t x, int32_t y)
     const BmSolidBox *b = &pCollision->pBoxes[k];
     if (x >= b->x && x < b->x + b->w && y >= b->y && y < b->y + b->h) return true;
   }
+#ifdef BM_PLATFORM_SNES
+  if (near16(x) && near16(y))
+    return pCollision->cellSize == 16 ? solidSides16(pCollision, (int16_t)x, (int16_t)y, 4) : solidSides16(pCollision, (int16_t)x, (int16_t)y, 3);
+#endif
   int32_t cs = pCollision->cellSize;
   int32_t cx = floorDiv(x, cs), cy = floorDiv(y, cs);
   uint8_t b0, material;
@@ -218,6 +293,10 @@ bool bmCollisionSolidSides(const BmCollision *pCollision, int32_t x, int32_t y)
 
 bool bmCollisionSolidPlatform(const BmCollision *pCollision, int32_t x, int32_t y)
 {
+#ifdef BM_PLATFORM_SNES
+  if (near16(x) && near16(y))
+    return pCollision->cellSize == 16 ? solidPlatform16(pCollision, (int16_t)x, (int16_t)y, 4) : solidPlatform16(pCollision, (int16_t)x, (int16_t)y, 3);
+#endif
   int32_t cs = pCollision->cellSize;
   int32_t cx = floorDiv(x, cs), cy = floorDiv(y, cs);
   uint8_t b0, material;
@@ -230,6 +309,17 @@ bool bmCollisionSolidPlatform(const BmCollision *pCollision, int32_t x, int32_t 
 uint8_t bmCollisionMaterial(const BmCollision *pCollision, int32_t x, int32_t y)
 {
   uint8_t b0, material;
+#ifdef BM_PLATFORM_SNES
+  if (near16(x) && near16(y))
+  {
+    int16_t cx = pCollision->cellSize == 16 ? (int16_t)((int16_t)x >> 4) : (int16_t)((int16_t)x >> 3);
+    int16_t cy = pCollision->cellSize == 16 ? (int16_t)((int16_t)y >> 4) : (int16_t)((int16_t)y >> 3);
+    if (pCollision->overrideCount == 0 && cx >= 0 && cy >= 0 && cx < (int16_t)pCollision->width && cy < (int16_t)pCollision->height)
+      return pCollision->pCells[(uint16_t)(((uint16_t)cy * pCollision->width + (uint16_t)cx) * 2u) + 1] & 15;
+    bmCollisionCell(pCollision, cx, cy, &b0, &material);
+    return material & 15;
+  }
+#endif
   bmCollisionCell(pCollision, floorDiv(x, pCollision->cellSize), floorDiv(y, pCollision->cellSize), &b0, &material);
   return material & 15;
 }

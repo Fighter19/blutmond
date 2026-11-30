@@ -125,9 +125,9 @@ uint32_t bmBodyStep(BmBody *b, const BmBodyParams *p, const BmCollision *c, cons
 
   // Surroundings
   int32_t centerY = feet - s * p->height / 2;
-  b->inWater = bmCollisionMaterial(c, px, centerY) == BM_MATERIAL_WATER;
-  bool onLadder = !b->flipped && (bmCollisionMaterial(c, px, centerY) == BM_MATERIAL_LADDER ||
-                                  bmCollisionMaterial(c, px, feet - 1) == BM_MATERIAL_LADDER);
+  uint8_t mCenter = bmCollisionMaterial(c, px, centerY);
+  b->inWater = mCenter == BM_MATERIAL_WATER;
+  bool onLadder = !b->flipped && (mCenter == BM_MATERIAL_LADDER || bmCollisionMaterial(c, px, feet - 1) == BM_MATERIAL_LADDER);
   bool ladderBelow = !b->flipped && bmCollisionMaterial(c, px, feet + 1) == BM_MATERIAL_LADDER;
   if (b->flipped) b->climbing = false;
 
