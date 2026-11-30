@@ -108,6 +108,10 @@ typedef struct BmGame
   BmBodyParams playerParams;
   int32_t zoneX0, zoneY0, zoneX1, zoneY1;  // camera zone the player is in
   uint32_t frame;
+  // Set by the caller: this frame is not shown (a slow device catching up, apps/game_snes),
+  // so its sprites, effects, light and reflections are not worked out; the camera and the HUD
+  // are, and the next frame shown draws everything.
+  bool presentSkip;
   uint16_t keysPrevious;
   uint16_t hurtTimer;
   uint16_t lockTimer;              // frames the player cannot walk or jump (owner_lock)

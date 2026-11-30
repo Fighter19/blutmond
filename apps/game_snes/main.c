@@ -54,9 +54,25 @@ int main(void)
   bmGameReadSaveGame(&s_game);
   printf("blutmond: room %s\n", bmGameRoomId(&s_game));
 
+  // Behind (the frames since the last vertical blank waited for took more than one each), a
+  // game frame is not shown: the next one runs at once and is (bmGame presentSkip). Two frames
+  // of the game then cost two of its logic and one of its drawing.
+  uint32_t videoFrame = 0, waitedAt = 0;
+  uint8_t sinceWait = 1;
   for (;;)
   {
-    uint32_t videoFrame = bmVideoWaitFrame();
+    bool skip = false;
+    if (!s_game.presentSkip)
+    {
+      videoFrame = bmVideoWaitFrame();
+#ifndef BM_SNES_NO_SKIP
+      skip = videoFrame - waitedAt > sinceWait;
+#endif
+      waitedAt = videoFrame;
+      sinceWait = 0;
+    }
+    s_game.presentSkip = skip;
+    sinceWait++;
 #ifdef BM_SNES_STATS
     static uint32_t s_lastVideo;
 #endif

@@ -66,6 +66,10 @@ int main(int argc, char **argv)
       seed = seed * 1664525u + 1013904223u;
       if (frame % 8 == 0) keys = (uint16_t)(seed >> 16);
     }
+#ifdef BM_TRACE_SKIP
+    // Every other frame not shown (apps/game_snes when behind): the game must play the same.
+    s_game.presentSkip = (frame & 1) != 0;
+#endif
     bmGameFrame(&s_game, keys);
     if (frame % 8 == 0)
     {

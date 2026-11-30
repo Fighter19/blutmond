@@ -2346,15 +2346,18 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   if (g->reflect.on) bmReflectSplashes(g, before, events);
   PROFILE(6);
   updateCamera(g);
-  updateSprites(g);
-  PROFILE(7);
-  bmEffectsPresent(g);
-  bmGameStoryPresent(g);   // (a beam: set_beam, story.c; over the effects' windows)
-  PROFILE(8);
-  bmLightPresent(g);
-  PROFILE(9);
-  bmReflectPresent(g);
-  PROFILE(10);
+  if (!g->presentSkip)
+  {
+    updateSprites(g);
+    PROFILE(7);
+    bmEffectsPresent(g);
+    bmGameStoryPresent(g);   // (a beam: set_beam, story.c; over the effects' windows)
+    PROFILE(8);
+    bmLightPresent(g);
+    PROFILE(9);
+    bmReflectPresent(g);
+    PROFILE(10);
+  }
   hudFrame(g);
   bmUiPresent(&g->ui);
   PROFILE(11);
