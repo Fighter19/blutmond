@@ -22,7 +22,7 @@ ${CC:-cc} -O1 -w -DBM_PLATFORM_HOST $inc -Isrc/hal/host tests/snes_trace.c apps/
 $out/trace_host $out/pack.bmpk > $out/trace_host.txt
 
 "$sdk/bin/snes-clang" "$@" -Wno-c23-extensions -DBM_PLATFORM_SNES -DBM_NATIVE_STATIC $mapflags $inc -I$out -L$out -T game.ld \
-  $out/scripts.c tests/snes_trace.c apps/game/autopilot.c src/hal/snes/*.c $out/embed_pack.s $out/embed_sound.s \
+  $out/scripts.c tests/snes_trace.c apps/game/autopilot.c src/hal/snes/*.c src/hal/snes/light_kernel.s $out/embed_pack.s $out/embed_sound.s \
   src/core/public/*.c src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c \
   src/graphics/public/backdrop.c src/graphics/public/tilemap.c src/graphics/public/color.c -o $out/trace.sfc
 "$sdk/bin/snesrun" --frames 100000 --ram-fill 0xff $out/trace.sfc > $out/trace_snes.txt   # (RAM as a console: not cleared)

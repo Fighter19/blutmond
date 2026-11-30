@@ -40,7 +40,7 @@ inc="-Isrc/core/public -Isrc/core/private -Isrc/graphics/public -Isrc/hal/public
      -Isrc/ppu -Isrc/pack -Isrc/world -Isrc/ui -Isrc/link -Isrc/script -Isrc/sound -Isrc/data"
 "$sdk/bin/snes-clang" ${BM_SNES_OPT:--O3 -flto} -Wall -Wextra -Wno-c23-extensions -DBM_PLATFORM_SNES \
   $inc -I$out -L$out -T game.ld -Wl,--defsym=__snes_sram_size=3 -DBM_NATIVE_STATIC $mapflags ${BM_SNES_FLAGS} \
-  $out/scripts.c apps/game_snes/main.c src/hal/snes/*.c $out/embed_pack.s $out/embed_sound.s \
+  $out/scripts.c apps/game_snes/main.c src/hal/snes/*.c src/hal/snes/light_kernel.s $out/embed_pack.s $out/embed_sound.s \
   src/core/public/*.c src/pack/pack.c src/world/*.c src/ui/*.c src/script/*.c src/data/*.c \
   src/graphics/public/backdrop.c src/graphics/public/tilemap.c src/graphics/public/color.c \
   -o $out/game.sfc

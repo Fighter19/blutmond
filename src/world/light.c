@@ -4,6 +4,7 @@
  */
 #include "light.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "game.h"
@@ -468,14 +469,29 @@ typedef struct NarrowSource
   uint16_t s4;                   // the light reaching the figure, 64 = 1.0 (0..255)
 } NarrowSource;
 
+// (In this order, all 16-bit: src/hal/snes/light_kernel.s reads it.)
 typedef struct NarrowArgs
 {
-  uint8_t count;
-  NarrowSource s[BM_LIGHT_MAX_SOURCES];
-  uint16_t lr, lg, lb;           // the light's colour, 256 = full
+  uint16_t count;
   uint16_t ambient;
+  uint16_t light[3];             // the light's colour, 256 = full
   uint16_t red, green, blue;     // 0..31
+  NarrowSource s[BM_LIGHT_MAX_SOURCES];
 } NarrowArgs;
+_Static_assert(sizeof(NarrowSource) == 14 && offsetof(NarrowSource, s4) == 12, "light_kernel.s");
+_Static_assert(offsetof(NarrowArgs, ambient) == 2 && offsetof(NarrowArgs, light) == 4 && offsetof(NarrowArgs, s) == 16, "light_kernel.s");
+
+// Every slot facing the viewer: a sheet without normals.
+static const uint8_t s_flatNormals[16 * 4] = {
+  0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0,
+  0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0,
+};
+
+#ifdef BM_PLATFORM_SNES
+// The same kernel in assembly (light_kernel.s), for banks without shiny slots and without the
+// colour correction.
+void bm_snes_lit_slots(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const NarrowArgs *a);
+#endif
 
 // (dx, dy, dz) * 128 / its length (dx and dy within the light's radius, below 256; dz the
 // light's height).
@@ -509,11 +525,7 @@ static void unit128(int16_t dx, int16_t dy, int16_t dz, int16_t *pX, int16_t *pY
 static inline __attribute__((always_inline)) void litSlotsNarrowWith(uint16_t *out, const uint8_t *pal, const uint8_t *normals,
                                                                      const NarrowArgs *a, const uint8_t *k)
 {
-  static const uint8_t flat[16 * 4] = {
-    0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0,
-    0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0,
-  };
-  const uint8_t *n = normals != NULL ? normals : flat;   // without normals every slot faces the viewer
+  const uint8_t *n = normals != NULL ? normals : s_flatNormals;
   int16_t dot[16];
   uint16_t t[16], f[3][16];
   for (uint8_t i = 1; i < 16; i++) t[i] = 0;
@@ -536,10 +548,9 @@ static inline __attribute__((always_inline)) void litSlotsNarrowWith(uint16_t *o
     }
   }
   // Each colour's share: the ambient and the light's colour × what reaches the slot (256 = 1.0).
-  const uint16_t light[3] = {a->lr, a->lg, a->lb};
   for (uint8_t ch = 0; ch < 3; ch++)
   {
-    bmHalMulSet((int16_t)light[ch]);
+    bmHalMulSet((int16_t)a->light[ch]);
     for (uint8_t i = 1; i < 16; i++)
     {
       uint16_t tl = t[i] > 1023 ? 255 : t[i] >> 2;
@@ -608,6 +619,53 @@ static NarrowArgs s_narrowArgs BM_EWRAM_BSS;
 static int32_t s_argsX, s_argsY, s_argsFall[BM_LIGHT_MAX_SOURCES], s_argsNow;
 static uint8_t s_argsFlip;
 static bool s_argsValid;
+#endif
+
+#if defined(BM_PLATFORM_SNES) && defined(BM_LIGHT_KERNEL_TEST) && BM_LIGHT_NARROW
+// (A test build: the assembly kernel against the C one, on random lights, normals and colours.)
+#include <stdio.h>
+static void kernelTest(void)
+{
+  uint32_t seed = 12345, bad = 0, runs = 0;
+#define RND() (seed = seed * 1103515245u + 12345u, (uint16_t)(seed >> 12))
+  for (uint16_t run = 0; run < 300; run++, runs++)
+  {
+    static NarrowArgs a;
+    uint8_t pal[32], normals[64];
+    a.count = (uint16_t)(1 + RND() % 2);
+    for (uint8_t j = 0; j < a.count; j++)
+    {
+      NarrowSource *q = &a.s[j];
+      unit128((int16_t)(RND() % 511 - 255), (int16_t)(RND() % 511 - 255), (int16_t)(RND() % 200), &q->lx, &q->ly, &q->lz);
+      unit128(q->lx, q->ly, (int16_t)(q->lz + 128), &q->hx, &q->hy, &q->hz);
+      q->s4 = RND() % 256;
+    }
+    a.ambient = RND() % 256;
+    for (uint8_t c = 0; c < 3; c++) a.light[c] = RND() % 257;
+    a.red = RND() % 32, a.green = RND() % 32, a.blue = RND() % 32;
+    for (uint8_t i = 0; i < 32; i++) pal[i] = (uint8_t)RND();
+    for (uint8_t i = 0; i < 16; i++)
+    {
+      int16_t x, y, z;
+      unit128((int16_t)(RND() % 255 - 127), (int16_t)(RND() % 255 - 127), (int16_t)(RND() % 255 - 127), &x, &y, &z);
+      normals[i * 4] = (uint8_t)(x > 127 ? 127 : x < -127 ? -127 : x);
+      normals[i * 4 + 1] = (uint8_t)(y > 127 ? 127 : y < -127 ? -127 : y);
+      normals[i * 4 + 2] = (uint8_t)(z > 127 ? 127 : z < -127 ? -127 : z);
+      normals[i * 4 + 3] = (uint8_t)(RND() % 8 == 0 ? BM_SPRITE_SLOT_EMISSIVE : 0);
+    }
+    uint16_t c1[16], c2[16];
+    litSlotsNarrow(c1, pal, normals, &a);
+    bm_snes_lit_slots(c2, pal, normals, &a);
+    for (uint8_t i = 0; i < 16; i++)
+      if (c1[i] != c2[i])
+      {
+        if (bad < 5) printf("kernel run %u slot %u: C %04x asm %04x\n", (unsigned)run, (unsigned)i, (unsigned)c1[i], (unsigned)c2[i]);
+        bad++;
+      }
+  }
+  printf("kernel test: %lu runs, %lu colours differ\n", (unsigned long)runs, (unsigned long)bad);
+#undef RND
+}
 #endif
 
 // --- The room ----------------------------------------------------------------------------------
@@ -820,9 +878,9 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
       int32_t strength = fall[k] * l->now >> 8;
       q->s4 = (uint16_t)(strength >= 1023 ? 255 : strength < 0 ? 0 : strength >> 2);
     }
-    a.lr = (uint16_t)(l->red * 256 / 31);
-    a.lg = (uint16_t)(l->green * 256 / 31);
-    a.lb = (uint16_t)(l->blue * 256 / 31);
+    a.light[0] = (uint16_t)(l->red * 256 / 31);
+    a.light[1] = (uint16_t)(l->green * 256 / 31);
+    a.light[2] = (uint16_t)(l->blue * 256 / 31);
     a.ambient = l->ambient;
     a.red = l->red;
     a.green = l->green;
@@ -869,7 +927,12 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
     pal = s_objMixed[bank];
   }
 #if BM_LIGHT_NARROW
+  bool shiny = false;
+  for (uint8_t i = 1; i < 16 && s->pNormals != NULL && !shiny; i++) shiny = (s->pNormals[i * 4 + 3] & BM_SPRITE_SLOT_SHINY) != 0;
   if (cc != NULL) litSlotsNarrowCurved(out, pal, s->pNormals, &a, cc->curve);
+#ifdef BM_PLATFORM_SNES
+  else if (!shiny) bm_snes_lit_slots(out, pal, s->pNormals != NULL ? s->pNormals : s_flatNormals, &a);
+#endif
   else litSlotsNarrow(out, pal, s->pNormals, &a);
 #undef a
 #else
@@ -1007,6 +1070,10 @@ uint32_t bm_light_cycles[3] BM_EWRAM_BSS;
 void bmLightPresent(BmGame *g)
 {
   BmLight *l = &g->light;
+#if defined(BM_PLATFORM_SNES) && defined(BM_LIGHT_KERNEL_TEST) && BM_LIGHT_NARROW
+  static bool s_tested;
+  if (!s_tested) s_tested = true, kernelTest();
+#endif
   if (l->mode == BM_LIGHT_NONE) return;
   uint32_t t0 = bmHalCycles();
   l->now = bmLightIntensity(l, g->frame);
