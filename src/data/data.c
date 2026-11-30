@@ -135,16 +135,26 @@ static struct
 } s_cache[CACHE_SIZE];
 static uint8_t s_cacheNext;
 
-bool bmDataFindTable(const BmPack *pPack, uint16_t structure, BmDataTable *pTable)
+// The cached table of `structure` for the pack, or NULL. (The structure first: the cheapest
+// to compare, and the one that differs.)
+static const BmDataTable *cached(const BmPack *pPack, uint16_t structure)
 {
   for (uint8_t i = 0; i < CACHE_SIZE; i++)
   {
-    if (s_cache[i].pPackData == pPack->pData && s_cache[i].pPackData != NULL && s_cache[i].packSize == pPack->size &&
-        s_cache[i].packCrc == pPack->header.crc32 && s_cache[i].structure == structure)
-    {
-      *pTable = s_cache[i].table;
-      return true;
-    }
+    if (s_cache[i].structure == structure && s_cache[i].pPackData == pPack->pData && s_cache[i].pPackData != NULL &&
+        s_cache[i].packSize == pPack->size && s_cache[i].packCrc == pPack->header.crc32)
+      return &s_cache[i].table;
+  }
+  return NULL;
+}
+
+bool bmDataFindTable(const BmPack *pPack, uint16_t structure, BmDataTable *pTable)
+{
+  const BmDataTable *c = cached(pPack, structure);
+  if (c != NULL)
+  {
+    *pTable = *c;
+    return true;
   }
   // The tables opened for the pack already (bmDataPrepare); walking the pack's chunks and
   // checking a table again cost a multiboot GBA a third of a frame.
@@ -272,15 +282,22 @@ bool bmDataScriptCall(const BmPack *pPack, uint16_t api, const int32_t *pArgs, i
 {
   if (api != BM_SCRIPT_API_record_get && api != BM_SCRIPT_API_record_count && api != BM_SCRIPT_API_record_at) return false;
   *pResult = 0;
-  BmDataTable t;
-  if (pPack == NULL || !bmDataFindTable(pPack, (uint16_t)pArgs[0], &t)) return true;
-  if (api == BM_SCRIPT_API_record_count) *pResult = t.recordCount;
+  if (pPack == NULL) return true;
+  // (Read where it is cached: a script reads records several times a frame.)
+  BmDataTable found;
+  const BmDataTable *t = cached(pPack, (uint16_t)pArgs[0]);
+  if (t == NULL)
+  {
+    if (!bmDataFindTable(pPack, (uint16_t)pArgs[0], &found)) return true;
+    t = &found;
+  }
+  if (api == BM_SCRIPT_API_record_count) *pResult = t->recordCount;
   else if (api == BM_SCRIPT_API_record_at)
-    *pResult = pArgs[1] >= 0 && pArgs[1] < t.recordCount ? (int32_t)bmDataRecordKey(&t, (uint16_t)pArgs[1]) : 0;
+    *pResult = pArgs[1] >= 0 && pArgs[1] < t->recordCount ? (int32_t)bmDataRecordKey(t, (uint16_t)pArgs[1]) : 0;
   else
   {
     uint32_t field = (uint32_t)pArgs[2];
-    *pResult = bmDataRead(&t, bmDataRecordOrDefaults(&t, (uint32_t)pArgs[1]), (uint16_t)(field & 0xFFFF), (BmDataType)(field >> 16));
+    *pResult = bmDataRead(t, bmDataRecordOrDefaults(t, (uint32_t)pArgs[1]), (uint16_t)(field & 0xFFFF), (BmDataType)(field >> 16));
   }
   return true;
 }

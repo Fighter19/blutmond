@@ -27,6 +27,11 @@
 #endif
 #endif
 
+// A figure is lit again (and its shadow looked for) when it moves to another square of this
+// many pixels (as a power of 2): 4 pixels, on the SNES 8, which halves how often a walking
+// figure is lit; the light changes little over either.
+#define PLACE_SHIFT (BM_LIGHT_NARROW ? 3 : 2)
+
 #if !BM_LIGHT_NARROW
 static uint32_t isqrt(uint32_t v)
 {
@@ -754,7 +759,7 @@ static bool shadowed(const BmGame *g, int32_t x, int32_t y, int32_t lightX, int3
 // (256 = 1.0).
 static bool shadowedCached(const BmGame *g, int32_t x, int32_t y, uint8_t source)
 {
-  int16_t kx = (int16_t)(x >> 2), ky = (int16_t)(y >> 2);
+  int16_t kx = (int16_t)(x >> PLACE_SHIFT), ky = (int16_t)(y >> PLACE_SHIFT);
   for (int32_t i = 0; i < RAY_CACHE; i++)
     if (s_rays[i].used && s_rays[i].x == kx && s_rays[i].y == ky && s_rays[i].source == source) return s_rays[i].shadowed != 0;
   const BmLight *l = &g->light;
@@ -969,9 +974,9 @@ static void presentSprites(BmGame *g)
     }
     dark |= s_glow[b];
     if (dark && same && (l->objDark & (1u << b))) continue;
-    // (The place in steps of 4 pixels: the light changes too little over fewer to be seen, and
-    // a figure running is lit again every other frame, not every one.)
-    uint32_t at = (uint32_t)(uint16_t)(x >> 2) | (uint32_t)(uint16_t)(y >> 2) << 16;
+    // (The place in steps of 4 pixels, PLACE_SHIFT: the light changes too little over fewer to
+    // be seen, and a figure running is lit again every other frame, not every one.)
+    uint32_t at = (uint32_t)(uint16_t)(x >> PLACE_SHIFT) | (uint32_t)(uint16_t)(y >> PLACE_SHIFT) << 16;
     uint32_t forWhat = (uint32_t)(uint8_t)sheet | (uint32_t)(uint8_t)g->bankPalette[b] << 8 | (uint32_t)mirrored << 16 |
                        (uint32_t)upsideDown << 17 | (uint32_t)(l->now & 0x3FFF) << 18;
     if (same && !dark && s_objLitAt[b] == at && s_objLitFor[b] == forWhat) continue;

@@ -259,14 +259,25 @@ static const BmObjectView *objectOf(const BmGame *g, uint8_t i)
   return o < g->objectCount ? &g->objects[o] : &s_none;
 }
 
+// The fields an actor's class has (the rest of its BM_SCRIPT_MAX_FIELDS are not used): what is
+// copied in and out of an instance, every frame for every actor.
+static uint8_t fieldsOf(const BmActors *a, uint8_t i)
+{
+  const BmVmModule *m = moduleOf(a, i);
+  uint8_t n = m != NULL ? bmVmClassFieldCount(m, a->actorRef[i].in) : BM_SCRIPT_MAX_FIELDS;
+  return n < BM_SCRIPT_MAX_FIELDS ? n : BM_SCRIPT_MAX_FIELDS;
+}
+
 static void loadInstance(const BmActors *a, uint8_t i, BmVmInstance *inst)
 {
+  uint8_t n = fieldsOf(a, i);
   inst->classIndex = a->actorRef[i].in;   // (moduleOf asked first: it is up to date)
   inst->state = a->state[i];
   inst->wait = a->wait[i];
   inst->pc = a->pc[i];
   inst->timer = a->timer[i];
-  memcpy(inst->fields, &a->fields[i * BM_SCRIPT_MAX_FIELDS], sizeof(inst->fields));
+  // (Code reads only its class's fields: the verifier, bmVmModuleVerifySome, sees to it.)
+  memcpy(inst->fields, &a->fields[i * BM_SCRIPT_MAX_FIELDS], n * sizeof(int32_t));
 }
 
 static void storeInstance(BmActors *a, uint8_t i, const BmVmInstance *inst)
@@ -275,7 +286,7 @@ static void storeInstance(BmActors *a, uint8_t i, const BmVmInstance *inst)
   a->wait[i] = inst->wait;
   a->pc[i] = inst->pc;
   a->timer[i] = inst->timer;
-  memcpy(&a->fields[i * BM_SCRIPT_MAX_FIELDS], inst->fields, sizeof(inst->fields));
+  memcpy(&a->fields[i * BM_SCRIPT_MAX_FIELDS], inst->fields, fieldsOf(a, i) * sizeof(int32_t));
 }
 
 static uint32_t hashName(const char *s)
