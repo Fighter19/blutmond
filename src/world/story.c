@@ -224,8 +224,10 @@ int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t 
   }
   // The flag's key: its name's hash, kept for the last names asked for (scripts ask every
   // frame; hashing a name each time took a tenth of a SNES frame). Forgotten with the pack.
-  static uint16_t s_flagName[8];
-  static uint32_t s_flagKey[8];
+  // (32 places, a name in one of two: names whose ids share their low bits must not keep
+  // pushing each other out, which had a frame hash names again and again.)
+  static uint16_t s_flagName[32];
+  static uint32_t s_flagKey[32];
   static const uint8_t *s_flagPack;
   static uint32_t s_flagCrc;
   if (s_flagPack != g->pPack->pData || s_flagCrc != g->pPack->header.crc32)
@@ -235,11 +237,14 @@ int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t 
     memset(s_flagName, 0xFF, sizeof(s_flagName));
   }
   uint16_t name = (uint16_t)args[0];
-  uint8_t slot = (uint8_t)(name & 7);
+  uint8_t slot = (uint8_t)((name ^ (name >> 5)) & 31);
   uint32_t h;
   if (s_flagName[slot] == name && name != 0xFFFF) h = s_flagKey[slot];
+  else if (s_flagName[slot ^ 1] == name && name != 0xFFFF) h = s_flagKey[slot ^ 1];
   else
   {
+    // (The other of the two places if this one is taken, so that two names can share.)
+    if (s_flagName[slot] != 0xFFFF && s_flagName[slot ^ 1] == 0xFFFF) slot ^= 1;
     h = 2166136261u;
     for (const char *p = bmPackString(g->pPack, name); p != NULL && *p != 0; p++) h = (h ^ (uint8_t)*p) * 16777619u;
     h ^= 0x464C4147u;   // "FLAG"

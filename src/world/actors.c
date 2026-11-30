@@ -418,6 +418,29 @@ static void uiCall(BmGame *g, uint32_t api, const int32_t *args)
   }
 }
 
+// Sheet `s`'s animation named by string `name`, or -1. Scripts play their animations by name,
+// many every frame (the same again: nothing happens); names are compared letter by letter, so
+// the last ones found are kept, for the pack they were found in.
+static int32_t animNamed(const BmGame *g, const BmSpriteSheet *s, uint16_t name)
+{
+  static struct { const uint8_t *pAnims; uint16_t name; int16_t anim; } s_found[16];
+  static const uint8_t *s_pack;
+  static uint32_t s_crc;
+  if (s_pack != g->pPack->pData || s_crc != g->pPack->header.crc32)
+  {
+    memset(s_found, 0, sizeof(s_found));
+    s_pack = g->pPack->pData;
+    s_crc = g->pPack->header.crc32;
+  }
+  uint8_t k = (uint8_t)((name ^ (uint16_t)(uintptr_t)s->pAnims ^ ((uint16_t)(uintptr_t)s->pAnims >> 4)) & 15);
+  if (s_found[k].pAnims == s->pAnims && s->pAnims != NULL && s_found[k].name == name) return s_found[k].anim;
+  int32_t anim = bmSpriteSheetAnim(s, g->pPack, bmPackString(g->pPack, name));
+  s_found[k].pAnims = s->pAnims;
+  s_found[k].name = name;
+  s_found[k].anim = (int16_t)anim;
+  return anim;
+}
+
 static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result)
 {
   BmGame *g = pContext;
@@ -450,7 +473,7 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     if (a->sheet[i] >= 0)
     {
       const BmSpriteSheet *s = &g->sheets[a->sheet[i]];
-      int32_t anim = bmSpriteSheetAnim(s, g->pPack, bmPackString(g->pPack, (uint16_t)args[0]));
+      int32_t anim = animNamed(g, s, (uint16_t)args[0]);
       if (anim >= 0)
       {
         BmAnimState st = animOf(a, i);
@@ -2137,23 +2160,31 @@ static void findStrings(const BmPack *pPack, const char *const *pTexts, uint8_t 
   }
 }
 
-static void loadSlot(const BmAttachments *t, uint8_t slot, uint16_t classInModule, BmVmInstance *inst)
+// (Only the fields the class has: code reads no others, bmVmModuleVerifySome sees to it.)
+static uint8_t slotFields(const BmVmModule *m, uint16_t classInModule)
+{
+  if (m == NULL) return BM_SCRIPT_MAX_FIELDS;   // (all of them: a new attachment)
+  uint8_t n = bmVmClassFieldCount(m, classInModule);
+  return n < BM_SCRIPT_MAX_FIELDS ? n : BM_SCRIPT_MAX_FIELDS;
+}
+
+static void loadSlot(const BmAttachments *t, uint8_t slot, const BmVmModule *m, uint16_t classInModule, BmVmInstance *inst)
 {
   inst->classIndex = classInModule;
   inst->state = t->state[slot];
   inst->wait = t->wait[slot];
   inst->pc = t->pc[slot];
   inst->timer = t->timer[slot];
-  memcpy(inst->fields, &t->fields[slot * BM_SCRIPT_MAX_FIELDS], sizeof(inst->fields));
+  memcpy(inst->fields, &t->fields[slot * BM_SCRIPT_MAX_FIELDS], slotFields(m, classInModule) * sizeof(int32_t));
 }
 
-static void storeSlot(BmAttachments *t, uint8_t slot, const BmVmInstance *inst)
+static void storeSlot(BmAttachments *t, uint8_t slot, const BmVmModule *m, const BmVmInstance *inst)
 {
   t->state[slot] = inst->state;
   t->wait[slot] = inst->wait;
   t->pc[slot] = inst->pc;
   t->timer[slot] = inst->timer;
-  memcpy(&t->fields[slot * BM_SCRIPT_MAX_FIELDS], inst->fields, sizeof(inst->fields));
+  memcpy(&t->fields[slot * BM_SCRIPT_MAX_FIELDS], inst->fields, slotFields(m, inst->classIndex) * sizeof(int32_t));
 }
 
 static uint8_t ownerOf(uint8_t slot)
@@ -2172,7 +2203,7 @@ static void slotEvent(BmGame *g, uint8_t slot, BmScriptEvent event, int32_t arg)
   if (m == NULL) return;
   const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
-  loadSlot(t, slot, in, &inst);
+  loadSlot(t, slot, m, in, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = ownerOf(slot);
   a->currentSlot = slot;
@@ -2180,7 +2211,7 @@ static void slotEvent(BmGame *g, uint8_t slot, BmScriptEvent event, int32_t arg)
   a->current = current;
   a->currentSlot = currentSlot;
   // The event may have detached or replaced this very attachment.
-  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, &inst);
+  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, m, &inst);
 }
 
 // tick(), state code and the lifetime of the attachment in `slot`.
@@ -2188,18 +2219,33 @@ static void slotFrame(BmGame *g, uint8_t slot)
 {
   BmActors *a = &g->actors;
   BmAttachments *t = &g->attachments;
-  slotEvent(g, slot, BM_SCRIPT_EVENT_tick, 0);
   if (t->classKey[slot] == 0 || t->cls[slot] < 0) return;
   uint16_t c = (uint16_t)t->cls[slot], in = 0;
   BmVmModule *m = refModule(a, &a->attachRef[slot], c, &in);
   if (m == NULL) return;
   const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
-  loadSlot(t, slot, in, &inst);
+  // The instance copied in once for tick() and the state code (as slotEvent, then the step).
+  loadSlot(t, slot, m, in, &inst);
+  uint8_t current = a->current, currentSlot = a->currentSlot;
+  a->current = ownerOf(slot);
+  a->currentSlot = slot;
+  bmVmEventWith(m, host, &inst, BM_SCRIPT_EVENT_tick, 0);
+  a->current = current;
+  a->currentSlot = currentSlot;
+  if (t->classKey[slot] == 0 || t->cls[slot] < 0) return;
+  if (t->cls[slot] != (int16_t)c)
+  {
+    // tick() replaced the attachment: the new one's code steps.
+    c = (uint16_t)t->cls[slot];
+    m = refModule(a, &a->attachRef[slot], c, &in);
+    if (m == NULL) return;
+    loadSlot(t, slot, m, in, &inst);
+  }
   a->current = ownerOf(slot);
   a->currentSlot = slot;
   bmVmStep(m, host, &inst);
-  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, &inst);
+  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, m, &inst);
   // A lifetime ends after the frame's work.
   if (t->lifetime[slot] != 0 && --t->lifetime[slot] == 0)
   {
@@ -2340,7 +2386,7 @@ static bool attachKey(BmGame *g, uint8_t slot, uint32_t key, uint16_t lifetime, 
   t->cls[slot] = c;
   t->occupied |= (uint16_t)(1u << slot);
   t->lifetime[slot] = lifetime;
-  storeSlot(t, slot, &inst);
+  storeSlot(t, slot, NULL, &inst);
   slotEvent(g, slot, BM_SCRIPT_EVENT_attached, 0);
   return true;
 }
