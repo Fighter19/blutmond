@@ -541,3 +541,9 @@ void bmHalLinkUnlock(uint32_t state)
 {
   GBA_REG_IE |= (uint16_t)state;
 }
+
+bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
+{
+  (void)index, (void)pName, (void)pFailed;
+  return false;   // (nothing of its own to test)
+}

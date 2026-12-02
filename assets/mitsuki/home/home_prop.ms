@@ -15,12 +15,14 @@ var(Prop) name Kind = #Katana;
 var(Loot) record<Weapon> Gives = #Katana;
 var save bool Taken;
 var bool Here;   // the thing at the window is there (not ducked away)
+var int Shown;   // the switch: 1 on, 0 off as shown (-1: not yet)
 
 defaultproperties {
   sprite = "mitsuki_props";
 }
 
 event spawn() {
+  Shown = -1;
   if Kind == #Katana {
     play_anim(#katana);
     if Taken { hide(); }
@@ -29,15 +31,30 @@ event spawn() {
     Here = !flag(#MonsterGone);
     play_anim(#monster);
     if !Here { hide(); }
+    gotostate Watching;
+  }
+  if Kind == #Switch { gotostate Lamp; }
+}
+
+// Each kind in a state of its own, so that only those with something to watch run every frame
+// (the katana waits for touch()).
+
+// The switch: as the flag MitsukiLight says (played when it changed).
+state Lamp {
+  event tick() {
+    var int on = 0;
+    if flag(#MitsukiLight) { on = 1; }
+    if on != Shown {
+      Shown = on;
+      if on == 1 { play_anim(#switch_on); }
+      else { play_anim(#switch_off); }
+    }
   }
 }
 
-event tick() {
-  if Kind == #Switch {
-    if flag(#MitsukiLight) { play_anim(#switch_on); }
-    else { play_anim(#switch_off); }
-  }
-  if Kind == #Monster {
+// The thing at the window: there while MonsterGone is off, blinking while anyone talks.
+state Watching {
+  event tick() {
     if flag(#MonsterGone) {
       if Here {
         Here = false;
@@ -54,12 +71,13 @@ event tick() {
   }
 }
 
-// The thing at the window: eyes shut, down below the sill, gone.
+// The thing at the window: eyes shut, down below the sill, gone; then watching for the flag.
 state Ducking {
 begin:
   play_anim(#monster_hush);
   finish_anim();
   hide();
+  gotostate Watching;
 }
 
 event touch() {

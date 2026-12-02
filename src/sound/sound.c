@@ -123,16 +123,22 @@ int32_t bmSoundSongChunk(const BmPack *pPack, uint32_t index)
 
 void bmSoundInit(BmSound *s, const BmPack *pPack, int8_t *pEcho)
 {
+  bmSoundInitSized(s, pPack, pEcho, BM_SOUND_ECHO_MAX);
+}
+
+void bmSoundInitSized(BmSound *s, const BmPack *pPack, int8_t *pEcho, uint16_t echoSamples)
+{
   if (!s_wavesReady) buildWaves();
   memset(s, 0, sizeof(*s));
   s->pPack = pPack;
   s->musicVolume = s->musicTarget = 256;
   s->intensity = BM_SOUND_LAYERS - 1;   // the instruments' volumes: set when a song starts
+  s->echoMax = echoSamples < BM_SOUND_ECHO_MAX ? echoSamples : BM_SOUND_ECHO_MAX;
   if (pEcho != NULL)
   {
     s->pEchoLeft = pEcho;
-    s->pEchoRight = pEcho + BM_SOUND_ECHO_MAX;
-    memset(pEcho, 0, 2 * BM_SOUND_ECHO_MAX);
+    s->pEchoRight = pEcho + s->echoMax;
+    memset(pEcho, 0, 2u * s->echoMax);
   }
 }
 
@@ -178,13 +184,13 @@ static void startPlayer(BmSound *s, int which, const uint8_t *pSong, uint32_t si
       s->layerRange[l] = table ? pSong[BM_SOUND_SONG_HEADER + l] : (uint8_t)(l | 0xF0);
     moveLayers(s, true);
     uint16_t delay = pSong != NULL ? rd16(pSong + 24) : 0;
-    s->songEchoDelay = delay > BM_SOUND_ECHO_MAX ? BM_SOUND_ECHO_MAX : delay;
+    s->songEchoDelay = delay > s->echoMax ? s->echoMax : delay;
     s->songEchoFeedback = pSong != NULL ? pSong[26] : 0;
     if (!s->room.on)
     {
       // The song's own echo starts afresh (in a room with acoustics the room's goes on).
       s->echoPosition = 0;
-      if (s->pEchoLeft != NULL) memset(s->pEchoLeft, 0, 2 * BM_SOUND_ECHO_MAX);
+      if (s->pEchoLeft != NULL) memset(s->pEchoLeft, 0, 2u * s->echoMax);
     }
   }
 }
@@ -274,7 +280,7 @@ void bmSoundSetRoom(BmSound *s, const BmSoundRoom *pRoom)
 {
   if (pRoom == NULL || !pRoom->on) { s->room = (BmSoundRoom){0}; return; }
   s->room = *pRoom;
-  if (s->room.echoDelay > BM_SOUND_ECHO_MAX) s->room.echoDelay = BM_SOUND_ECHO_MAX;
+  if (s->room.echoDelay > s->echoMax) s->room.echoDelay = s->echoMax;
 }
 
 void bmSoundSetIntensity(BmSound *s, uint8_t level)
@@ -678,7 +684,21 @@ void bmSoundFrame(BmSound *s, int8_t *pLeft, int8_t *pRight, uint32_t count)
     else s->outputCrc = finishEcho(s, s_sum, pLeft, pRight, count, s->outputCrc);
   }
   else s->outputCrc = finishPlain(s_sum, pLeft, pRight, count, s->outputCrc);
-  // The effects: while one sounds, and in a room with acoustics always (their echo rings on).
-  // (The frame's checksum then again, over what is heard with them.)
-  if (apart && (effects || (s->room.on && s->pFxEcho != NULL))) s->outputCrc = mixEffects(s, pLeft, pRight, count, before);
+  // The effects: while one sounds, and in a room with acoustics as long as their echo can
+  // still be heard after (its repeats until one is below 1/128: about ln(1/128) / ln(feedback
+  // / 256) of them, a delay each; at most 10 s). (The frame's checksum then again, over what is
+  // heard with them.)
+  bool echoing = s->room.on && s->pFxEcho != NULL;
+  if (apart && effects && echoing)
+  {
+    uint32_t fb = s->room.echoDelay != 0 ? s->room.feedback : 0, repeats = 1;
+    for (uint32_t level = 256 * 128; level >= 256 && repeats < 64 && fb != 0; repeats++) level = level * fb >> 8;
+    uint32_t frames = (repeats * (s->room.echoDelay + 1) + BM_SOUND_FRAME_SAMPLES - 1) / BM_SOUND_FRAME_SAMPLES + 2;
+    s->fxRinging = (uint16_t)(frames > 600 ? 600 : frames);
+  }
+  if (apart && (effects || (echoing && s->fxRinging != 0)))
+  {
+    s->outputCrc = mixEffects(s, pLeft, pRight, count, before);
+    if (!effects && s->fxRinging != 0) s->fxRinging--;
+  }
 }

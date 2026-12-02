@@ -10,7 +10,7 @@ a seam: random phases over a spectrum that falls off towards the treble (gone ab
 2 kHz) and has no rumble below 70 Hz, held at one level (noise this short swells and dips by chance, and the loop would repeat that
 as a flutter).
 2048 samples at the engine's 18157 Hz, 16-bit mono (the cooker
-makes 8 bits of it): 2 KB in the pack, which the multiboot image has room for. drag.bmsong
+makes 8 bits of it): 2 KB in the pack (the multiboot images leave it out). drag.bmsong
 plays it 5 semitones low, so the loop lasts 0.15 seconds and the noise is darker still. Its
 peaks stay well below full scale: the instrument's volume decides how loud it is.
 """

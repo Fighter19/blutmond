@@ -76,6 +76,9 @@ enum {
 /// and an H-blank interrupt for the third).
 #define BM_PPU_LINE_TABLES 3
 
+// The software PPU's state (the PC, snapshots). Not on the SNES: its video memory alone is more
+// than an object there may have (64 KB less one byte), and nothing there draws with it.
+#ifndef BM_PLATFORM_SNES
 typedef struct BmPpuLineTable
 {
   /// Register byte offset, or 0xFFFF when unused.
@@ -132,3 +135,4 @@ size_t bmPpuSnapshotSize(void);
 void bmPpuSnapshotWrite(const BmPpuState *pState, uint8_t *pOut);
 /// Reads a snapshot. Returns false if the data is not a snapshot of a known version.
 bool bmPpuSnapshotRead(BmPpuState *pState, const uint8_t *pData, size_t size);
+#endif

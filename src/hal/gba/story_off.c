@@ -5,12 +5,13 @@
 
 // The story functions (src/world/story.c) left out of the multiboot images: everything of one
 // shares 256 KB, and their packs have no scene that uses them (Mitsuki's prologue is left
-// out). Linked before the engine's library, this takes the place of story.c: flags are off,
+// out). Linked before the engine's library, this takes the place of story.c: flags are off (bmGameStoryFlag),
 // owner_turn, set_light, set_glow, draw_in_front and set_snow do nothing, and no scene holds the
 // player (bmGameSceneFrame); objects are drawn as they are (no set_scale), none is solid (set_solid), no beam
 // (set_beam).
 
 #include "game.h"
+#include "selftest.h"
 
 int32_t bmGameStoryCall(BmGame *g, uint8_t current, uint32_t api, const int32_t *pArgs)
 {
@@ -56,4 +57,20 @@ bool bmGameStoryFrameStart(BmGame *g)
 {
   (void)g;
   return false;
+}
+
+bool bmGameStoryFlag(const BmGame *g, uint16_t name)
+{
+  (void)g;
+  (void)name;
+  return false;
+}
+
+// Nor the engine's self test (selftest.c): the Debug menu that runs it is left out too.
+int32_t bmSelfTest(BmUi *pUi, int col, int row)
+{
+  (void)pUi;
+  (void)col;
+  (void)row;
+  return 0;
 }

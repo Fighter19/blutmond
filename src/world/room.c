@@ -31,7 +31,7 @@ uint32_t bmRoomCount(const BmPack *pPack)
 
 BmResult bmRoomOpen(BmRoom *pRoom, const BmPack *pPack, uint32_t index)
 {
-  static uint32_t s_unpacked[BM_PACK_ROOM_UNPACK_BYTES / 4] BM_EWRAM_BSS;
+  static uint32_t s_unpacked[BM_PACK_ROOM_UNPACK_BUFFER / 4] BM_EWRAM_BSS;
   return bmRoomOpenWith(pRoom, pPack, index, (uint8_t *)s_unpacked, sizeof(s_unpacked));
 }
 
@@ -154,11 +154,48 @@ static void writeCell(const BmRoom *pRoom, const BmRoomLayer *pLayer, int32_t x,
   bmMapLoad(block, (uint16_t)(hy * 32 + (hx & 31)), &entry, 1);
 }
 
+// A column in up to two writes (the ring's rows wrap after 32): the room's cells read with a
+// pointer that steps down the map, the rows outside the room and in holes 0.
 static void writeColumn(const BmRoom *pRoom, const BmRoomLayer *pLayer, int32_t x)
 {
-  for (int32_t y = pLayer->windowY; y < pLayer->windowY + WINDOW_ROWS; y++)
+  int32_t y0 = pLayer->windowY;
+  uint16_t column[WINDOW_ROWS];
+  // The rows of the window that are in the room: first to end; the others are 0.
+  int32_t first = 0, end = 0;
+  if (x >= 0 && x < pLayer->width8)
   {
-    writeCell(pRoom, pLayer, x, y);
+    first = y0 < 0 ? -y0 : 0;
+    end = pLayer->height8 - y0;
+    if (end > WINDOW_ROWS) end = WINDOW_ROWS;
+    if (first > end) first = end;
+  }
+  uint8_t n = 0;
+  for (; n < first; n++) column[n] = 0;
+  if (n < end)
+  {
+    uint32_t stride = (uint32_t)pLayer->width8 * 2u;
+    const uint8_t *p = pLayer->pEntries + ((uint32_t)(y0 + n) * pLayer->width8 + (uint32_t)x) * 2u;
+    for (; n < end; n++, p += stride) column[n] = bmRead16(p);
+  }
+  for (; n < WINDOW_ROWS; n++) column[n] = 0;
+  if (pLayer->role != BM_ROOM_ROLE_BACKGROUND)
+  {
+    for (uint8_t k = 0; k < pRoom->holeCount; k++)
+    {
+      const int16_t *h = pRoom->holes[k];
+      if (x < h[0] || x >= h[2]) continue;
+      for (int32_t y = h[1] > y0 ? h[1] : y0; y < h[3] && y < y0 + WINDOW_ROWS; y++) column[y - y0] = 0;
+    }
+  }
+
+  uint32_t hx = (uint32_t)x & (HW_COLS - 1);
+  uint8_t block = (uint8_t)(FIRST_SCREEN_BLOCK + pLayer->bg * 2 + (hx >= 32 ? 1 : 0));
+  uint32_t hy = (uint32_t)y0 & (HW_ROWS - 1);
+  uint32_t run = HW_ROWS - hy < WINDOW_ROWS ? HW_ROWS - hy : WINDOW_ROWS;
+  bmMapLoadColumn(block, (uint16_t)(hy * 32 + (hx & 31)), column, run);
+  if (run < WINDOW_ROWS)
+  {
+    bmMapLoadColumn(block, (uint16_t)(hx & 31), column + run, WINDOW_ROWS - run);
   }
 }
 
@@ -196,11 +233,19 @@ static int32_t floorDiv8(int32_t v)
   return v >= 0 ? v / 8 : -((-v + 7) / 8);
 }
 
+// v * factor >> 8 (factor fix 24.8) without 64 bits: v * whole + (v * fraction >> 8) is the
+// same (v times the whole part has no fraction to round), for a camera below 2^23 pixels.
+static int32_t parallax(int32_t v, int32_t factor)
+{
+  if (factor == 256) return v;
+  return v * (factor >> 8) + ((v * (factor & 255)) >> 8);
+}
+
 static void updateLayer(const BmRoom *pRoom, BmRoomLayer *pLayer, int32_t cameraX, int32_t cameraY)
 {
   // Layer scroll from the camera and the parallax factor (fix 24.8).
-  int32_t lx = (int32_t)(((int64_t)cameraX * pLayer->parallaxX) >> 8);
-  int32_t ly = (int32_t)(((int64_t)cameraY * pLayer->parallaxY) >> 8);
+  int32_t lx = parallax(cameraX, pLayer->parallaxX);
+  int32_t ly = parallax(cameraY, pLayer->parallaxY);
   int32_t wx = floorDiv8(lx);
   int32_t wy = floorDiv8(ly);
 

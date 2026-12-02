@@ -157,7 +157,7 @@ typedef struct BmGameStats
 } BmGameStats;
 BmGameStats bm_game_stats;
 #ifdef BM_PROFILE
-uint32_t bm_profile_keys[2];   // poked: a size (not 0: in use) and the keys held
+uint32_t bm_profile_keys[2] BM_EWRAM_BSS;   // poked: a size (not 0: in use) and the keys held
 #endif
 
 static BmPack s_pack;

@@ -30,6 +30,10 @@ typedef struct BmScreens
   // Derived: the class in the actors' class table, or -1; the buttons' names (string ids).
   int16_t cls[BM_SCREENS_MAX];
   uint16_t buttonName[10];
+  // While a screen's script runs: how many screens were open as it started. A screen that opens
+  // another draws no more in that run (its UI calls would land on the new screen; it is drawn
+  // again when it shows again: bmScreensRedraw).
+  uint8_t runTop;
 } BmScreens;
 
 struct BmGame;

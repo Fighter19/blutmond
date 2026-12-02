@@ -119,6 +119,7 @@ list(APPEND BM_TEST_LEVEL_CART_ROOMS ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/f
   ${PROJECT_SOURCE_DIR}/assets/test_room/data/debug.ms
   ${PROJECT_SOURCE_DIR}/assets/test_room/data/debug.bmdata
   ${PROJECT_SOURCE_DIR}/assets/test_room/screens/debug_menu.ms
+  ${PROJECT_SOURCE_DIR}/assets/test_room/screens/self_test.ms
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/debug.bmdata
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/ice_waltz.bmsong
   ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/de.bmlang ${PROJECT_SOURCE_DIR}/assets/mitsuki/pond/lang/fr.bmlang)
@@ -307,10 +308,11 @@ function(bm_add_gba_image name)
       # (src/hal/gba/gba_mb.ld).
       target_compile_definitions(${target} PRIVATE BM_GBA_MULTIBOOT)
       # Without the light (src/hal/gba/light_off.c says why), nor a choice of character
-      # (character_off.c), nor the story functions (story_off.c: flags, turning the player),
-      # nor the skating minigame (skate_off.c).
+      # (character_off.c), nor the story functions (story_off.c: flags, turning the player,
+      # the engine's self test), nor the skating minigame (skate_off.c); a shorter echo
+      # (echo_mb.c).
       target_sources(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src/hal/gba/light_off.c ${PROJECT_SOURCE_DIR}/src/hal/gba/character_off.c
-        ${PROJECT_SOURCE_DIR}/src/hal/gba/story_off.c ${PROJECT_SOURCE_DIR}/src/hal/gba/skate_off.c)
+        ${PROJECT_SOURCE_DIR}/src/hal/gba/story_off.c ${PROJECT_SOURCE_DIR}/src/hal/gba/skate_off.c ${PROJECT_SOURCE_DIR}/src/hal/gba/echo_mb.c)
     endif()
     target_link_options(${target} PRIVATE
       -T ${PROJECT_SOURCE_DIR}/src/hal/gba/gba_${kind}.ld
@@ -386,7 +388,10 @@ if(BM_PLATFORM STREQUAL "gba")
   # For the multiboot images, which share 256 KB with the engine: the same level with the debug
   # rooms (and the teleport sound only the debug lobby uses), the boss hall (with the boss's sprites, music, voice, hit sound and fanfare, and the
   # hero's face and voice, whose only line is said there), the Hall of Abilities behind it,
-  # the Guard Room (with its knight and the Iron Bat's armour)
+  # the Guard Room (with its knight and the Iron Bat's armour), the script classes only those
+  # rooms and the rooms it has not got use (the boss's and its fireball's, the knight's, the
+  # torches', the debug lobby's gifts and teleporter, the Debug Mirror's way there), the push
+  # block's drag noise, the puddles' splash,
   # and the translations and the save game's history (MIGR: for loading a save of an earlier
   # version, and a multiboot image has no save memory) left out (pack-format.md §0: their entries
   # stay, flagged absent); a
@@ -396,7 +401,8 @@ if(BM_PLATFORM STREQUAL "gba")
     --absent-asset vesper --absent-asset moon_bat --absent-asset vesper_face --absent-asset voice_vesper
     --absent-asset hero_face --absent-asset voice_hero --absent-asset fanfare --absent-asset hit_moon
     --absent-asset fireball --absent-room guard_room --absent-asset knight --absent-asset bat_armour --absent-asset clang
-    --absent-asset torch --absent-asset night_escape --absent-asset splash --absent-asset teleport
+    --absent-asset torch --absent-asset night_escape --absent-asset splash --absent-asset teleport --absent-asset drag
+    --absent-asset MoonBat --absent-asset Fireball --absent-asset Knight --absent-asset Torch --absent-asset Gift --absent-asset Teleporter --absent-asset UseDebugMirror
     --absent-kind LANG --absent-kind MIGR)
   # The torch halls (docs/plans/lighting.md), the rural street and Mitsuki's home (her prologue)
   # are not in it at all, not even
@@ -409,7 +415,7 @@ if(BM_PLATFORM STREQUAL "gba")
   # playable character the System menu offers no choice. Nor the Debug menu and its states (a
   # multiboot image cannot load them: story_off.c; the Start menu asks debug_states(), 0 there).
   set(BM_TEST_LEVEL_MB_ASSETS ${BM_TEST_LEVEL_ASSETS})
-  list(FILTER BM_TEST_LEVEL_MB_ASSETS EXCLUDE REGEX "scripts/(threat|bench)\\.ms$|assets/mitsuki/|characters\\.(ms|bmdata)$|character_menu\\.ms$|debug\\.(ms|bmdata)$|debug_menu\\.ms$")
+  list(FILTER BM_TEST_LEVEL_MB_ASSETS EXCLUDE REGEX "scripts/(threat|bench)\\.ms$|assets/mitsuki/|characters\\.(ms|bmdata)$|character_menu\\.ms$|debug\\.(ms|bmdata)$|debug_menu\\.ms$|self_test\\.ms$")
   set(BM_TEST_LEVEL_MB_PACK ${CMAKE_BINARY_DIR}/test_level_mb_gba.bmpk)
   add_custom_command(OUTPUT ${BM_TEST_LEVEL_MB_PACK}
     COMMAND ${BM_BMCOOK} --profile gba ${BM_TEST_LEVEL_ABSENT} -o ${BM_TEST_LEVEL_MB_PACK} ${BM_TEST_LEVEL_MB_ROOMS} ${BM_TEST_LEVEL_MB_ASSETS}
@@ -481,11 +487,17 @@ if(BM_PLATFORM STREQUAL "gba")
       add_dependencies(${target} test_level_pack)
       target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/apps/game)
       if(variant STREQUAL "game_autoplay_native" OR (variant STREQUAL "game" AND NOT target MATCHES "_mb$"))
-        # These run native code (mondskript.md §12): 12 KB of IWRAM for it.
-        target_compile_definitions(${target} PRIVATE BM_NATIVE_SLOT_BYTES=14336)
+        # These run native code (mondskript.md §12): 12.25 KB of IWRAM for it (the test
+        # level's module is 11.6 KB).
+        target_compile_definitions(${target} PRIVATE BM_NATIVE_SLOT_BYTES=12544)
       endif()
       if(variant STREQUAL "game_autoplay_native")
         target_compile_definitions(${target} PRIVATE "BM_PACK_PATH=\"${BM_TEST_LEVEL_NATIVE_PACK}\"")
+        if(target MATCHES "_mb$")
+          # Nor, in 256 KB with the native slot's tables in EWRAM, the push blocks (puzzle_off.c):
+          # the level's base has none.
+          target_sources(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src/hal/gba/puzzle_off.c)
+        endif()
       elseif(variant STREQUAL "game_runtime")
         target_compile_definitions(${target} PRIVATE "BM_PACK_PATH=\"${CMAKE_BINARY_DIR}/no_pack.bmpk\"")
       elseif(target MATCHES "_mb$")
@@ -587,6 +599,16 @@ if(BM_PLATFORM STREQUAL "host")
   add_executable(bmcook tools/cooker/main.cpp)
   target_link_libraries(bmcook PRIVATE bm_cooker)
   target_compile_options(bmcook PRIVATE ${BM_WARNINGS})
+  # The game's pack for the SNES (docs/spec/snes-backend.md; tools/build_snes.sh builds the ROM
+  # from it): the rooms and assets of the cartridge game, cooked with the SNES profile, and its
+  # scripts as C (compiled into the ROM). Not built by default.
+  set(BM_GAME_SNES_PACK ${CMAKE_BINARY_DIR}/game_snes.bmpk)
+  add_custom_command(OUTPUT ${BM_GAME_SNES_PACK}
+    COMMAND bmcook --profile snes --report ${CMAKE_BINARY_DIR}/game_snes_report.txt --script-c ${CMAKE_BINARY_DIR}/game_snes_scripts.c
+      -o ${BM_GAME_SNES_PACK} ${BM_TEST_LEVEL_CART_ROOMS} ${BM_TEST_LEVEL_ASSETS}
+    DEPENDS bmcook ${BM_TEST_LEVEL_CART_ROOMS} ${BM_TEST_LEVEL_ASSETS} ${BM_TEST_LEVEL_SAMPLES} ${PROJECT_SOURCE_DIR}/assets/test_room/tileset.png ${PROJECT_SOURCE_DIR}/assets/test_room/torch_tiles.png ${PROJECT_SOURCE_DIR}/assets/test_room/torch_tiles_n.png ${PROJECT_SOURCE_DIR}/assets/test_room/street_tiles.png ${PROJECT_SOURCE_DIR}/assets/test_room/street_tiles_n.png ${BM_HOME_TILES}
+    COMMENT "Cooking the game for the SNES")
+  add_custom_target(game_snes_pack DEPENDS ${BM_GAME_SNES_PACK})
   if(EMSCRIPTEN)
     # Built with Emscripten, the cooker runs under Node during the build and reads real files.
     target_link_options(bmcook PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
@@ -811,10 +833,11 @@ if(BM_PLATFORM STREQUAL "host")
     COMMAND bmcook --profile gba --report ${cooked}/test_room_gba.txt -o ${cooked}/test_room_gba.bmpk
       ${PROJECT_SOURCE_DIR}/assets/test_room/room.tmx)
   set_tests_properties(cook_test_room_gba PROPERTIES FIXTURES_SETUP test_room_pack)
+  # (Profile snes: two backgrounds of 16 colours; the foreground is painted over the main layer.)
   add_test(NAME cook_test_room_snes
     COMMAND bmcook --profile snes --report ${cooked}/test_room_snes.txt -o ${cooked}/test_room_snes.bmpk
       ${PROJECT_SOURCE_DIR}/assets/test_room/room.tmx)
-  set_tests_properties(cook_test_room_snes PROPERTIES PASS_REGULAR_EXPRESSION "layer-dropped.*foreground")
+  set_tests_properties(cook_test_room_snes PROPERTIES PASS_REGULAR_EXPRESSION "layer-merged.*foreground")
 
   # The test level, and its base (what the native-script images play, see BM_TEST_LEVEL_BASE_ASSETS).
   add_test(NAME cook_test_level

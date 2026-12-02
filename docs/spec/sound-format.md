@@ -162,7 +162,9 @@ by `step * 304` (a sample without loop that passes its end ends).
 line[p] * feedback / 256` rounded towards zero (so the echo dies away to 0; rounded down, a -1
 came back for ever) and `line` is the delay line of that side; the result is written back to
 `line[p]`, and `p` goes on, wrapping at the delay. The echo is on while the music's song has a
-delay other than 0; delay at most 4096 samples.
+delay other than 0; delay at most 4096 samples, or as many as the program's delay lines hold
+(`bmSoundInitSized`; the multiboot images' 2560, `src/hal/gba/echo_mb.c`): a longer one comes
+back after that many.
 
 **The effects apart** (unless a room's acoustics with `music` are on): an effect's voices are
 not mixed with the music's. The music's voices are mixed and put out as below (the song's

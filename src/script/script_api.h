@@ -181,7 +181,8 @@ typedef enum BmScriptType {
   X(skate_gates,       INT,  1, BOOL,  VOID,  VOID,  VOID, 0) \
   X(ui_cleared,        BOOL, 0, VOID,  VOID,  VOID,  VOID, 0) \
   X(load_state,        BOOL, 1, RECORD, VOID, VOID,  VOID, 0) \
-  X(debug_states,      INT,  0, VOID,  VOID,  VOID,  VOID, 0)
+  X(debug_states,      INT,  0, VOID,  VOID,  VOID,  VOID, 0) \
+  X(self_test,         INT,  2, INT,   INT,   VOID,  VOID, 0)
 
 // record_get(table, key, field), record_count(table), record_at(table, index): what the
 // compiler makes of record<S> values (docs/plans/structures.md §6). table: string id of the
@@ -429,16 +430,22 @@ typedef enum BmScriptKind {
 // attachment struck another; damage_in(amount), damage_out(amount): filters, see set_damage;
 // blocked(amount): a guard box of the figure stopped a hit; guarded(amount): a guard box stopped
 // a hit of this figure or attachment; wall(): a moving object (fly) entered a solid cell.
+// press(button), release(button): a button of the player's went down or up (Up, Down, Left,
+// Right, Jump, Attack, Dash, Spell, Use; a screen's own: screens.h), for objects, attachments
+// and screens alike. touch(), leave(): the player began or stopped touching the object (its
+// box). touched(object), untouched(object): the player began or stopped touching a named
+// object of the room (an object's box, or a Trigger's rectangle), for attachments. Events
+// come when something happens: a script need not look every frame.
 // X(name, type of the parameter (VOID: none), kinds that get it:
-// 1 Actor, 2 Attachment)
+// 1 Actor, 2 Attachment, 4 Screen)
 #define BM_SCRIPT_EVENTS(X) \
   X(spawn,    VOID, 1) \
   X(tick,     VOID, 7) \
   X(touch,    VOID, 1) \
   X(attached, VOID, 2) \
   X(detached, VOID, 2) \
-  X(press,    NAME, 6) \
-  X(release,  NAME, 6) \
+  X(press,    NAME, 7) \
+  X(release,  NAME, 7) \
   X(jumped,   VOID, 2) \
   X(landed,   VOID, 2) \
   X(hit,      INT,  3) \
@@ -449,7 +456,10 @@ typedef enum BmScriptKind {
   X(damage_out, INT, 2) \
   X(blocked,  INT,  3) \
   X(guarded,  INT,  3) \
-  X(wall,     VOID, 1)
+  X(wall,     VOID, 1) \
+  X(leave,    VOID, 1) \
+  X(touched,  NAME, 2) \
+  X(untouched, NAME, 2)
 
 typedef enum BmScriptEvent {
 #define X(name, arg, kinds) BM_SCRIPT_EVENT_##name,

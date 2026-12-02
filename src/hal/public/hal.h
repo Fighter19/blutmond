@@ -45,6 +45,10 @@ typedef enum BmHalScreen {
 /// GBA's own screen gets the corrected colours unless the player chooses).
 BmHalScreen bmHalScreen(void);
 
+/// The device's own tests for the engine's self test (the Debug menu; selftest.h): test
+/// `index`'s name and how many of its checks failed (0: passed). False past the last.
+bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed);
+
 /// Switches the display on in a known state: mode 0, all layers off, so only the backdrop
 /// colour (BG palette entry 0) is visible.
 void bmHalVideoInit(void);
@@ -200,3 +204,41 @@ void bmHalLinkMasterEnd(void);
 /// Waits about `cycles` processor cycles (between words, to give the other side time).
 void bmHalLinkMasterWait(uint32_t cycles);
 void bmHalLinkUnlock(uint32_t state);
+
+/// Many products by one factor: bmHalMulSet(a), then each bmHalMulBy(b) is a * b, of which only
+/// the low 16 bits are returned (a product must fit into an int16_t). On the SNES this is the
+/// PPU's signed multiplier (16 by 8 bits, the product at once), not the mode 7 matrix it also
+/// is: the game draws no mode 7 layer, and its interrupt handlers do not write the PPU.
+#ifdef BM_PLATFORM_SNES
+static inline void bmHalMulSet(int16_t a)
+{
+  volatile uint8_t *m7a = (volatile uint8_t *)(uintptr_t)0x211b, *m7b = (volatile uint8_t *)(uintptr_t)0x211c;
+  // Two writes into a register whose first byte waits in a latch it shares with the scroll
+  // registers (line tables write those): checked by a product by 1, and written again.
+  do
+  {
+    *m7a = (uint8_t)a;
+    *m7a = (uint8_t)((uint16_t)a >> 8);
+    *m7b = 1;
+  } while (*(volatile int16_t *)(uintptr_t)0x2134 != a);
+}
+static inline int16_t bmHalMulBy(int8_t b)
+{
+  *(volatile uint8_t *)(uintptr_t)0x211c = (uint8_t)b;
+  return *(volatile int16_t *)(uintptr_t)0x2134;
+}
+#else
+static inline int16_t *bmHalMulFactor(void)
+{
+  static int16_t a;
+  return &a;
+}
+static inline void bmHalMulSet(int16_t a)
+{
+  *bmHalMulFactor() = a;
+}
+static inline int16_t bmHalMulBy(int8_t b)
+{
+  return (int16_t)(*bmHalMulFactor() * b);
+}
+#endif

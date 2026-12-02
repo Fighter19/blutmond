@@ -27,7 +27,9 @@ chunk formats named in section 3.
   A room whose `ROOM` chunk is left out is not entered (`bmGameFindRoom` does not find it, a
   door there does not open); a left-out `LANG` is not offered. `STRS` is never left out.
   The cooker writes such a pack when told `--absent-room ID` (the room and every chunk only
-  left-out rooms name) or `--absent-kind KIND` (every chunk of that kind); the multiboot game
+  left-out rooms name), `--absent-kind KIND` (every chunk of that kind) or `--absent-asset NAME`
+  (a sprite's or song's chunk, or a script class's `MODB`: the class is then not found, as one
+  the pack does not have); the multiboot game
   `game_mb` carries the test level without its five debug rooms, the Hall of Abilities and
   the translations (76 KB instead of 89 KB). The live link leaves chunks out the same way to fit a pack to a
   runtime (a fitted push, [runtime-abi.md](runtime-abi.md) §0).

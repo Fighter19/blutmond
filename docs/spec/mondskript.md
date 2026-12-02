@@ -208,7 +208,7 @@ every other file of the same module.
 | Records | `record<S>` variables, parameters and results, `#Name` as a record, field access (`.field`, `.inner.field`, `.array[2]`, through `record<T>` fields), `for x in records(S)`; [data-format.md](data-format.md) §5 | a dynamic array index |
 | Classes | `class Name extends Actor;`, `extends Attachment` and `extends Screen` (below), `var` with `(Category)` and `save`/`link`/`transient`/`derived`, `const`, at most 8 variables | other base classes (`Player`, `Screen`), inheritance between script classes, components (`has`) |
 | Functions | functions with up to 3 parameters and a result (also `record<S>`), calls nested up to 16 deep; all are final; runtime functions take up to 4 values | `virtual`, `static` |
-| Events | Actor: `spawn()`, `tick()`, `touch()` (the player starts touching the object); Attachment: `attached()`, `detached()`, `tick()`, `press(name button)`, `release(name button)`, `jumped()`, `landed()`; both: `hit(int amount)` (struck: for an attachment, the player was), `struck(int amount)` (a hit of its own struck another); Actor: `wall()` (a moving object entered a solid cell); both: `blocked(int amount)` (a guard box
+| Events | Actor: `spawn()`, `tick()`, `touch()` (the player starts touching the object), `leave()` (stops touching it); Attachment: `attached()`, `detached()`, `tick()`, `jumped()`, `landed()`, `touched(name object)`, `untouched(name object)` (the player started or stopped touching a named object of the room: an object's box or a `Trigger`'s rectangle); Actor and Attachment: `press(name button)`, `release(name button)` (`#Up` `#Down` `#Left` `#Right` `#Jump` `#Attack` `#Dash` `#Spell` `#Use`); both: `hit(int amount)` (struck: for an attachment, the player was), `struck(int amount)` (a hit of its own struck another); Actor: `wall()` (a moving object entered a solid cell); both: `blocked(int amount)` (a guard box
 stopped a hit), `guarded(int amount)` (a hit of its own was stopped); Attachment: `damage_in(int amount)`, `damage_out(int amount)` (filters: `set_damage(n)` changes what strikes the player or what the player's hit does, `damage_is(element)` tells its element; runtime-core.md §6, §10); Screen: `opened()`, `closed()`, `tick()`, `press(name)`, `release(name)`; in the class and per state | `dies`, `enter_room`, `leave_room`, `use`, `message`, the target and element of a hit |
 | States | `state` with events and state code after `begin:`, `gotostate`, `start_state`; latent `sleep(frames)`, `finish_anim()`, `wait_until(condition)` | functions overridden per state; locals and `for` in state code (their values would not survive a wait: use variables of the class) |
 | Statements | `var` locals, `if`/`else`, `if a := h { } else { }`, `while`, `loop`, `for x in a..b`, `break`, `continue`, `return`, assignment with `=`, `+=`, `-=`, `*=`, `/=` | `switch`, `match`, `for x in query` |
@@ -242,9 +242,15 @@ time to the player, in one of 12 slots (0 to 7 go with the equipment slots, 8 to
 abilities owned, [data-format.md](data-format.md) §6), or to the room, in one of 4
 ([../plans/attachable-scripts.md](../plans/attachable-scripts.md), the runtime in
 `src/world/attachments.h`). Every frame, before the player's body step and in
-slot order, each attachment gets `press`/`release` for the game buttons that changed (`#Jump`
-A, `#Attack` B, `#Dash` L, `#Spell` R, `#Use` Select), then `tick()`, then its state code runs;
-after the body step it gets `jumped()` and `landed()`. `attach(slot, #Class)` (replacing what
+slot order, each attachment gets `press`/`release` for the game buttons that changed (`#Up`,
+`#Down`, `#Left`, `#Right`, `#Jump` A, `#Attack` B, `#Dash` L, `#Spell` R, `#Use` Select), then
+`tick()`, then its state code runs; after the body step it gets `jumped()` and `landed()`. The
+room's attachments and the objects get `press`/`release` too, before their `tick()`. After the
+objects' turn the attachments get `touched(object)` and `untouched(object)` for the room's named
+objects the player began or stopped touching: an object's box (as for its `touch()`), a door's
+or a `Trigger`'s rectangle (a Trigger is a named rectangle of the map that only does this).
+Events come when something happens: a script that waits for a button or a place needs no
+`tick()` (a class or state without one costs nothing while nothing happens). `attach(slot, #Class)` (replacing what
 is there; `attached()` runs at once), `attach_for(slot, #Class, frames)` and `detach(slot)`
 (`detached()` first) can be called by any script; `impulse(vx, vy)` adds to the player's speed.
 
@@ -457,7 +463,8 @@ order of their numbers, with the kinds of class that get them: 0 `spawn()` (Acto
 `release(name)`, 7 `jumped()`, 8 `landed()` (Attachment), 9 `hit(int)`, 10 `struck(int)`
 (both), 11 `opened()`, 12 `closed()` (Screen; it also gets `tick`, `press`, `release`), 13
 `damage_in(int)`, 14 `damage_out(int)` (Attachment), 15 `blocked(int)`, 16 `guarded(int)` (both), 17
-`wall()` (Actor). Class
+`wall()`, 18 `leave()` (Actor), 19 `touched(name)`, 20 `untouched(name)` (Attachment); `press`
+and `release` reach Actors too. Class
 kinds: 0 Actor, 1 Attachment, 2 Screen. The line table's offset may be 0
 (none). Version 1 had the three events of an Actor and 0 in place of the kind; it is refused.
 

@@ -10,7 +10,9 @@
 #include "collision.h"
 
 typedef int32_t bm_fix;
-#define BM_FIX(v) ((bm_fix)((v) * 256))
+// The factor is 32 bits wide: where int has 16 (the SNES), an int `v` times 256 would overflow.
+// (A float `v` stays a float multiplication.)
+#define BM_FIX(v) ((bm_fix)((v) * (int32_t)256))
 #define BM_FIX_INT(f) ((int32_t)((f) >> 8))
 
 typedef struct BmRoomPhysics

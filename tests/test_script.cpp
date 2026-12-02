@@ -221,7 +221,7 @@ event spawn() {
   }
   TEST_ASSERT(r.game.log == expected);
   TEST_ASSERT(r.game.errors.empty());
-  TEST_ASSERT(r.game.fieldChanges == 4);
+  TEST_ASSERT(r.game.fieldChanges == 0);   // (A and F have no storage flag: not reported)
 }
 
 static void testControlFlow()
@@ -752,7 +752,7 @@ static void testNativeLoaderChecks()
   wild[40] = 200;                                                // an address beyond the image
   TEST_ASSERT(!load(chunk(wild, relocs)) && std::string(why).find("to outside") != std::string::npos);
   wild = image;
-  wild[20] = 3;                                                  // the module's version
+  wild[20] = 99;                                                 // the module's version
   TEST_ASSERT(!load(chunk(wild, relocs)) && std::string(why).find("bad module") != std::string::npos);
   std::vector<uint8_t> cut = chunk(image, relocs);
   cut.resize(cut.size() - 5);

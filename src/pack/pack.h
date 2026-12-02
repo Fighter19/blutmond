@@ -179,6 +179,13 @@ uint32_t bmLz77Unpack(const uint8_t *pIn, uint32_t inSize, uint8_t *pOut, uint32
 /// to 4 bytes): the runtime has a buffer of this size for them (room.h). The cooker leaves
 /// the chunks of a larger room uncompressed; those are read in place.
 #define BM_PACK_ROOM_UNPACK_BYTES (24u * 1024u)
+/// What the runtime has: on the SNES (whose packs keep the maps uncompressed, the ROM has room
+/// and the RAM does not) none.
+#ifdef BM_PLATFORM_SNES
+#  define BM_PACK_ROOM_UNPACK_BUFFER 4u
+#else
+#  define BM_PACK_ROOM_UNPACK_BUFFER BM_PACK_ROOM_UNPACK_BYTES
+#endif
 
 /// String `id` from the pack's string table (STRS), NUL-terminated, or NULL.
 const char *bmPackString(const BmPack *pPack, uint16_t id);
@@ -206,6 +213,9 @@ typedef struct BmPackWriter
 {
   uint32_t profile;
   BmPackLayout layout;
+  // Not 0: no chunk's data crosses a multiple of this many bytes from the pack's start (it
+  // moves past it; the SNES reads a chunk with 16-bit offsets in its 64 KB bank).
+  uint32_t bankSize;
   BmPackWriterChunk *pChunks;
   uint32_t chunkCount, chunkCapacity;
 } BmPackWriter;

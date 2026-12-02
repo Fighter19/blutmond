@@ -44,14 +44,19 @@ std::optional<Profile> profileByName(const std::string &name)
   }
   if (name == "snes")
   {
-    // Mode 1: two 16-colour backgrounds (BG1, BG2) with 8 palettes, plus a 4-colour BG3.
+    // Mode 1: two 16-colour backgrounds (BG1, BG2) with 8 palettes, plus a 4-colour BG3 (the
+    // UI), whose palettes are bank 0's colours: the rooms have banks 1-7.
     Profile p;
     p.name = name;
     p.fourcc = BM_FOURCC('S', 'N', 'E', 'S');
-    p.bgPaletteBanks = 8;
+    p.bgPaletteBanks = 7;
+    p.firstBgBank = 1;
+    p.shareSpritePalettes = true;
     p.maxLayers4bpp = 2;
     p.tileFormat = TileFormat::SnesPlanar4bpp;
     p.mapFormat = MapFormat::Snes;
+    p.bankSize = 0x8000;   // (a LoROM's banks; a HiROM's 64 KB are two of them)
+    p.compressLevels = false;   // 128 KB of RAM: no room for a buffer to unpack into
     return p;
   }
   return std::nullopt;
@@ -419,6 +424,7 @@ struct TileRef
 {
   uint16_t unique = 0;
   int flip = FLIP_NONE;
+  bool front = false;   // drawn in front of sprites (SNES map entries' priority bit): a foreground merged in
 };
 
 struct GraphicsLayer
@@ -515,6 +521,51 @@ std::string location(const tmx::Map &map, const tmx::Layer &layer, int x, int y)
 
 Bytes collisionChunk(const tmx::Map &map, Report &report);
 
+// The area's tile for `t` (with flips): found or added.
+static TileRef tileRefOf(const Tile &t, AreaWork &area, const std::string &where)
+{
+  TileRef ref;
+  if (isEmpty(t)) return ref;
+  for (int f = 0; f < 4; f++)
+  {
+    auto it = area.tileIndex.find(flipped(t, f));
+    if (it != area.tileIndex.end())
+    {
+      ref.unique = it->second;
+      ref.flip = f;
+      return ref;
+    }
+  }
+  ref.unique = uint16_t(area.uniqueTiles.size());
+  area.uniqueTiles.push_back(t);
+  area.tileIndex[t] = ref.unique;
+  area.firstUse.push_back(where);
+  return ref;
+}
+
+// A foreground layer painted over the room's main layer: where it has pixels, the main layer's
+// cell becomes the two together, in front of the sprites.
+static void mergeForeground(const GraphicsLayer &fg, RoomWork &room, AreaWork &area, const tmx::Map &map, const tmx::Layer &layer)
+{
+  GraphicsLayer *main = nullptr;
+  for (GraphicsLayer &g : room.layers)
+    if (g.role == ROLE_MAIN) main = &g;
+  if (main == nullptr || main->width8 != fg.width8 || main->height8 != fg.height8) return;
+  for (size_t i = 0; i < fg.cells.size(); i++)
+  {
+    const TileRef &f = fg.cells[i];
+    Tile top = flipped(area.uniqueTiles[f.unique], f.flip);
+    if (isEmpty(top)) continue;
+    TileRef &m = main->cells[i];
+    Tile t = flipped(area.uniqueTiles[m.unique], m.flip);
+    for (int p = 0; p < 64; p++)
+      if (top[size_t(p)] != TRANSPARENT) t[size_t(p)] = top[size_t(p)];
+    int cx = int(i % size_t(fg.width8)), cy = int(i / size_t(fg.width8));
+    m = tileRefOf(t, area, location(map, layer, cx * 8 / map.tileWidth, cy * 8 / map.tileHeight));
+    m.front = true;
+  }
+}
+
 // Cuts every graphics layer of a room into 8x8 tiles and deduplicates them (with flips)
 // against the area's tiles.
 void collectTiles(RoomWork &room, AreaWork &area, ColorConverter &colors, const Profile &profile, Report &report)
@@ -531,12 +582,27 @@ void collectTiles(RoomWork &room, AreaWork &area, ColorConverter &colors, const 
     else if (role == "foreground") roleId = ROLE_FOREGROUND;
     else continue;
 
+    // A foreground one background too many (the SNES has two of 16 colours, the UI the third):
+    // painted over the main layer, its cells in front of the sprites (mergeForeground).
+    bool merge = false;
     if (++layers4bpp > profile.maxLayers4bpp)
     {
-      report.warning("layer-dropped", map.path + " layer '" + layer.name + "'",
-                     "profile " + profile.name + " has " + std::to_string(profile.maxLayers4bpp) +
-                     " backgrounds with 16-colour tiles; this layer is left out (on SNES it could become a 4-colour layer)");
-      continue;
+      bool hasMain = false;
+      for (const GraphicsLayer &g : room.layers) hasMain |= g.role == ROLE_MAIN;
+      if (roleId == ROLE_FOREGROUND && hasMain && profile.mapFormat == MapFormat::Snes)
+      {
+        merge = true;
+        report.info("layer-merged", map.path + " layer '" + layer.name + "'",
+                    "profile " + profile.name + " has " + std::to_string(profile.maxLayers4bpp) +
+                        " backgrounds with 16-colour tiles: painted over the main layer, its cells in front of the sprites");
+      }
+      else
+      {
+        report.warning("layer-dropped", map.path + " layer '" + layer.name + "'",
+                       "profile " + profile.name + " has " + std::to_string(profile.maxLayers4bpp) +
+                       " backgrounds with 16-colour tiles; this layer is left out");
+        continue;
+      }
     }
 
     GraphicsLayer gl;
@@ -706,6 +772,11 @@ void collectTiles(RoomWork &room, AreaWork &area, ColorConverter &colors, const 
         }
       }
     }
+    if (merge)
+    {
+      mergeForeground(gl, room, area, map, layer);
+      continue;
+    }
     room.layers.push_back(std::move(gl));
   }
 }
@@ -827,11 +898,11 @@ Bytes tileChunk(const AreaWork &area, const Profile &profile)
   return b;
 }
 
-Bytes paletteChunk(const AreaWork &area, uint16_t backdrop)
+Bytes paletteChunk(const AreaWork &area, uint16_t backdrop, const Profile &profile)
 {
   Bytes b;
   b.u8(0);  // background palette
-  b.u8(0);  // first bank
+  b.u8(uint32_t(profile.firstBgBank));  // first bank
   b.u8(uint32_t(area.banks.size()));
   b.u8(0);
   for (size_t bank = 0; bank < area.banks.size(); bank++)
@@ -854,12 +925,12 @@ Bytes mapChunk(const GraphicsLayer &gl, const AreaWork &area, const Profile &pro
   b.u16(0);
   for (const TileRef &r : gl.cells)
   {
-    uint32_t bank = uint32_t(area.bankOf[r.unique]);
+    uint32_t bank = uint32_t(area.bankOf[r.unique] + profile.firstBgBank);
     bool h = r.flip & FLIP_H, v = r.flip & FLIP_V;
     if (profile.mapFormat == MapFormat::Gba)
       b.u16(r.unique | (h ? 0x400u : 0) | (v ? 0x800u : 0) | (bank << 12));
     else
-      b.u16(r.unique | (bank << 10) | (h ? 0x4000u : 0) | (v ? 0x8000u : 0));
+      b.u16(r.unique | (bank << 10) | (r.front ? 0x2000u : 0) | (h ? 0x4000u : 0) | (v ? 0x8000u : 0));
   }
   return b;
 }
@@ -2097,6 +2168,72 @@ std::pair<Bytes, Bytes> buildLightLayer(const RoomWork &room, AreaWork &area, Re
 
 }  // namespace
 
+// Sprites that need little of a palette share one (profile snes: 8 sprite palettes, of which
+// the game gives out 5): those with one palette and no light, grouped greedily, the most
+// colourful first, each into the group it adds the fewest colours to, while a group stays within
+// 15. Their pixels are renumbered; every sprite of a group gets the group's palette, and the
+// runtime draws sprites of the same colours with one bank (game.c, sheetBank).
+static void shareSpritePalettes(std::vector<std::pair<sprite::Sprite, sprite::Cooked>> &sprites, Report &report)
+{
+  std::vector<size_t> order;
+  std::vector<std::vector<uint16_t>> used(sprites.size());   // each sprite's colours, in its slots' order
+  std::vector<std::vector<int>> slotOf(sprites.size());       // its colour slots that tiles use
+  for (size_t i = 0; i < sprites.size(); i++)
+  {
+    const sprite::Cooked &c = sprites[i].second;
+    if (!c.variants.empty() || !c.normals.empty() || c.palette.size() < 16) continue;
+    bool inUse[16] = {};
+    for (const auto &t : c.tiles)
+      for (uint8_t v : t) inUse[v & 15] = true;
+    for (int k = 1; k < 16; k++)
+      if (inUse[k])
+      {
+        used[i].push_back(c.palette[size_t(k)]);
+        slotOf[i].push_back(k);
+      }
+    order.push_back(i);
+  }
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return used[a].size() > used[b].size(); });
+  std::vector<std::vector<uint16_t>> groups;
+  std::vector<int> groupOf(sprites.size(), -1);
+  for (size_t i : order)
+  {
+    int best = -1;
+    size_t bestAdded = 99;
+    for (size_t g = 0; g < groups.size(); g++)
+    {
+      size_t added = 0;
+      for (uint16_t col : used[i]) added += std::find(groups[g].begin(), groups[g].end(), col) == groups[g].end();
+      if (groups[g].size() + added <= 15 && added < bestAdded) best = int(g), bestAdded = added;
+    }
+    if (best < 0)
+    {
+      groups.emplace_back();
+      best = int(groups.size() - 1);
+    }
+    for (uint16_t col : used[i])
+      if (std::find(groups[size_t(best)].begin(), groups[size_t(best)].end(), col) == groups[size_t(best)].end()) groups[size_t(best)].push_back(col);
+    groupOf[i] = best;
+  }
+  // Each member's pixels to the group's slots, and the group's palette.
+  for (size_t i : order)
+  {
+    sprite::Cooked &c = sprites[i].second;
+    const std::vector<uint16_t> &g = groups[size_t(groupOf[i])];
+    uint8_t to[16] = {};
+    for (size_t k = 0; k < slotOf[i].size(); k++)
+      to[slotOf[i][k]] = uint8_t(1 + (std::find(g.begin(), g.end(), used[i][k]) - g.begin()));
+    for (auto &t : c.tiles)
+      for (uint8_t &v : t) v = to[v & 15];
+    c.palette.assign(16, 0);
+    for (size_t k = 0; k < g.size(); k++) c.palette[k + 1] = g[k];
+  }
+  size_t shared = 0;
+  for (const auto &g : groups) shared += g.size();
+  report.info("sprite-palettes", "project", std::to_string(order.size()) + " sprites of one palette and no light share " +
+                                                std::to_string(groups.size()) + " palettes (" + std::to_string(shared) + " colours)");
+}
+
 std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &options, Report &report)
 {
   const Profile &profile = options.profile;
@@ -2114,6 +2251,14 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       report.error("does-not-fit", maps[i].path, "room id '" + rooms[i].id + "' is used twice");
     // A lit room (lighting.md) is an area of its own: its tiles and palettes are its light's.
     rooms[i].light = light::find(maps[i], report);
+    // A light layer is a third 16-colour background blended over the room with weights; a
+    // profile with two such backgrounds (the SNES) gets the light baked into the palettes.
+    if (rooms[i].light.mode == light::Mode::Layer && profile.maxLayers4bpp < 3)
+    {
+      rooms[i].light.mode = light::Mode::Palette;
+      report.info("lighting", maps[i].path, "light layer baked into the palettes: profile " + profile.name + " has " +
+                                                std::to_string(profile.maxLayers4bpp) + " backgrounds with 16-colour tiles");
+    }
     if (rooms[i].light.mode != light::Mode::None)
     {
       Report quiet;
@@ -2149,6 +2294,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
 
   BmPackWriter writer;
   bmPackWriterInit(&writer, profile.fourcc, options.layout);
+  writer.bankSize = profile.bankSize;
   StringTable strings;
   // The pack's room index of each room id (the order of the ROOM chunks: by area), and the
   // area group, for the world map.
@@ -2170,6 +2316,29 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
     area.uniqueTiles[0].fill(TRANSPARENT);
     area.tileIndex[area.uniqueTiles[0]] = 0;
     area.firstUse.push_back("(empty tile)");
+    // A room lit by its palettes whose (colour, level) pairs do not fit the profile's banks
+    // (the SNES has 8, the GBA 16) is baked with fewer levels, down to 2, until they fit.
+    if (area.rooms.size() == 1 && area.rooms.front()->light.mode == light::Mode::Palette)
+    {
+      RoomWork &room = *area.rooms.front();
+      int asked = room.light.levels;
+      for (;;)
+      {
+        AreaWork trial = area;
+        std::vector<GraphicsLayer> layers = room.layers;
+        Report quiet;
+        colors.report = &quiet;
+        collectTiles(room, trial, colors, profile, quiet);
+        packPalettes(trial, profile, quiet);
+        colors.report = &report;
+        room.layers = layers;
+        if (!quiet.hasErrors() || room.light.levels <= 2) break;
+        room.light.setLevels(room.light.levels - 1);
+      }
+      if (room.light.levels != asked)
+        report.info("lighting", room.map->path, std::to_string(room.light.levels) + " light levels instead of " + std::to_string(asked) +
+                    ": so many fit the " + std::to_string(profile.bgPaletteBanks) + " palette banks of profile " + profile.name);
+    }
     for (RoomWork *room : area.rooms) collectTiles(*room, area, colors, profile, report);
 
     if (int(area.uniqueTiles.size()) > profile.maxTiles)
@@ -2200,7 +2369,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
     vlay.u16(0xF000);  // screen blocks 28-31 hold the room maps
     vlay.u16(0);
     uint32_t vlayChunk = add(writer, BM_CHUNK_VLAY, BM_CATEGORY_GRAPHICS, areaGroup, vlay);
-    uint32_t paleChunk = add(writer, BM_CHUNK_PALE, BM_CATEGORY_GRAPHICS, areaGroup, paletteChunk(area, backdrop));
+    uint32_t paleChunk = add(writer, BM_CHUNK_PALE, BM_CATEGORY_GRAPHICS, areaGroup, paletteChunk(area, backdrop, profile));
     uint32_t tileChunkIndex = add(writer, BM_CHUNK_TILE, BM_CATEGORY_GRAPHICS, areaGroup, tileChunk(area, profile));
 
     size_t merged = 0;
@@ -2308,6 +2477,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
 
   // Maps and collision compressed (pack-format.md §4): a chunk is, if every room that reads it
   // has all its compressed chunks fit the runtime's buffer together, as the runtime unpacks them.
+  if (profile.compressLevels)
   {
     std::map<uint32_t, bool> fits;
     for (const auto &chunks : roomLevelChunks)
@@ -2339,6 +2509,9 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
   std::map<std::string, std::string> classSprites;           // a script class's sprite
   std::map<std::string, std::vector<std::string>> spritePoints, spritePalettes;   // for checking figures
   std::vector<std::pair<uint16_t, uint16_t>> spriteDirectory;   // each sprite's name (string id) and chunk
+  // Cooked first, written after: with few sprite palettes (the SNES has 8), sprites that need
+  // little of one share it (shareSpritePalettes).
+  std::vector<std::pair<sprite::Sprite, sprite::Cooked>> cookedSprites;
   for (const std::string &path : options.sprites)
   {
     try
@@ -2350,6 +2523,19 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
         continue;
       }
       sprite::Cooked cooked = sprite::cook(s, profile, report);
+      cookedSprites.emplace_back(std::move(s), std::move(cooked));
+    }
+    catch (const std::exception &e)
+    {
+      report.error("does-not-fit", path, e.what());
+    }
+  }
+  if (profile.shareSpritePalettes) shareSpritePalettes(cookedSprites, report);
+  for (auto &[s, cooked] : cookedSprites)
+  {
+    const std::string &path = s.path;
+    try
+    {
       std::vector<uint16_t> names;
       for (const sprite::Animation &a : s.animations) names.push_back(strings.id(a.name));
       Bytes b;
@@ -2359,7 +2545,8 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       for (const std::string &n : cooked.paletteNames) paletteNames.push_back(strings.id(n));
       std::vector<uint16_t> pointNames;
       for (const std::string &n : cooked.pointNames) pointNames.push_back(strings.id(n));
-      b.data = sprite::chunk(s, cooked, strings.id(s.name), names, boxNames, paletteNames, pointNames);
+      b.data = sprite::chunk(s, cooked, strings.id(s.name), names, boxNames, paletteNames, pointNames,
+                             profile.tileFormat == TileFormat::SnesPlanar4bpp);
       spriteMemory[s.name] = {int(cooked.tiles.size()), int(paletteNames.size())};
       spritePoints[s.name] = cooked.pointNames;
       spritePalettes[s.name] = cooked.paletteNames;
@@ -2432,6 +2619,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
 
   // Songs and sound effects, one chunk each.
   std::set<std::string> songNames;
+  std::map<uint32_t, std::string> classChunks;   // MODB chunk -> its class (--absent-asset)
   for (const std::string &path : options.songs)
   {
     try
@@ -2526,6 +2714,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       {
         Bytes b;
         b.data = cm.data;
+        classChunks[writer.chunkCount] = cm.name;
         add(writer, BM_CHUNK_MODB, BM_CATEGORY_SCRIPTS, 0, b);
         bytes += cm.data.size();
       }
@@ -2876,12 +3065,18 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       if (kind.size() != 4) report.warning("absent", kind, "a kind of chunk is four characters (LANG, MODB, ...)");
       else kinds.insert(BM_FOURCC(kind[0], kind[1], kind[2], kind[3]));
     }
-    // Sprites and songs by name: both start with the string id of their name.
+    // Sprites and songs by name: both start with the string id of their name. Script classes
+    // by name: their modules (the class is not found then, as one the pack has not).
     std::set<uint16_t> assetIds;
+    std::set<std::string> absentClasses;
     for (const std::string &name : options.absentAssets)
     {
-      if (!spriteNames.count(name) && !songNames.count(name)) report.warning("absent", "asset '" + name + "'", "no sprite or song has this name");
-      assetIds.insert(strings.id(name));
+      bool isClass = false;
+      for (const auto &kv : classChunks) isClass |= kv.second == name;
+      if (isClass) absentClasses.insert(name);
+      else if (!spriteNames.count(name) && !songNames.count(name))
+        report.warning("absent", "asset '" + name + "'", "no sprite, song or script class has this name");
+      if (!isClass) assetIds.insert(strings.id(name));
     }
     uint32_t chunks = 0, bytes = 0;
     for (uint32_t k = 0; k < writer.chunkCount; k++)
@@ -2889,6 +3084,7 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
       BmPackWriterChunk &c = writer.pChunks[k];
       bool named = (c.entry.id == BM_CHUNK_SPRT || c.entry.id == BM_CHUNK_SONG) && c.entry.size >= 2 &&
                    assetIds.count(uint16_t(c.pData[0] | c.pData[1] << 8)) != 0;
+      named |= c.entry.id == BM_CHUNK_MODB && classChunks.count(k) && absentClasses.count(classChunks[k]);
       bool gone = absent[k] || (users[k] != 0 && users[k] == absentUsers[k]) || kinds.count(c.entry.id) != 0 || named;
       if (!gone || c.entry.id == BM_CHUNK_STRS) continue;
       c.entry.flags = BM_PACK_ENTRY_ABSENT;
@@ -2899,6 +3095,11 @@ std::vector<uint8_t> cook(const std::vector<tmx::Map> &maps, const CookOptions &
                                          " bytes): an update brings them (pack sets)");
   }
 
+  if (profile.bankSize != 0)
+    for (uint32_t i = 0; i < writer.chunkCount; i++)
+      if (writer.pChunks[i].entry.size > profile.bankSize)
+        report.error("does-not-fit", "project", "chunk " + std::to_string(i) + " has " + std::to_string(writer.pChunks[i].entry.size) +
+                                                    " bytes; profile " + profile.name + " reads a chunk within a bank of " + std::to_string(profile.bankSize));
   std::vector<uint8_t> out;
   if (!report.hasErrors())
   {

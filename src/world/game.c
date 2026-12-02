@@ -3,6 +3,9 @@
  * Copyright (C) 2025 Blutmond contributors
  */
 #include "game.h"
+#ifdef BM_DEBUG_MISSES
+#include <stdio.h>
+#endif
 
 #include "data.h"
 #include "commands.h"
@@ -54,7 +57,9 @@ static void readObjects(BmGame *g)
     v->y = (int16_t)bmRead16(o + 6);
     v->w = bmRead16(o + 8);
     v->h = bmRead16(o + 10);
-    v->name = bmPackString(g->pPack, bmRead16(o + 12));
+    v->nameId = bmRead16(o + 12);
+    v->name = bmPackString(g->pPack, v->nameId);
+    if (v->name == NULL) v->nameId = 0xFFFF;
     v->propertyCount = bmRead16(o + 14);
     uint32_t offset = bmRead32(o + 16);
     v->pProperties = offset + v->propertyCount * 4u <= size ? p + offset : NULL;
@@ -224,7 +229,7 @@ static int8_t sheetPlace(BmGame *g)
   int8_t best = -1;
   for (uint8_t k = 0; k < g->sheetCount; k++)
   {
-    if ((g->sheetHeld & (1u << k)) || g->sheetAsked[k] == g->sheetEpoch) continue;
+    if ((g->sheetHeld & ((uint32_t)1 << k)) || g->sheetAsked[k] == g->sheetEpoch) continue;
     bool loaded = g->sheetTile[k] != BM_GAME_NO_TILES, bestLoaded = best >= 0 && g->sheetTile[best] != BM_GAME_NO_TILES;
     if (best < 0 || (bestLoaded && !loaded) || (loaded == bestLoaded && drawnAgo(g, k) > drawnAgo(g, (uint8_t)best))) best = (int8_t)k;
   }
@@ -260,7 +265,7 @@ int8_t bmGameSheetFind(BmGame *g, uint16_t nameId, const char *name)
     g->sheetTile[k] = BM_GAME_NO_TILES;
     g->sheetDrawn[k] = (uint16_t)(g->frame - 0x8000u);   // (not drawn yet)
     g->sheetAsked[k] = g->sheetEpoch;
-    g->sheetHeld &= ~(1u << k);
+    g->sheetHeld &= ~((uint32_t)1 << k);
     return k;
   }
   return -1;
@@ -379,10 +384,68 @@ static uint16_t drawnAgo(const BmGame *g, uint8_t sheet)
   return (uint16_t)((uint16_t)g->frame - g->sheetDrawn[sheet]);
 }
 
+static int8_t sheetBankGiven(BmGame *g, int8_t sheet, uint8_t palette);
+static int8_t sheetBankTry(BmGame *g, int8_t sheet, uint8_t palette);
+
+// The bank a sheet already has, or -1. Small, so that it is quick (the frames draw sprites
+// many times with the banks given): it saves no registers; the rest is sheetBankGiven.
+static inline int8_t bankHeld(BmGame *g, int8_t sheet, uint8_t palette)
+{
+  for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+    if (g->bankSheet[b] == (uint8_t)sheet && g->bankPalette[b] == palette) return (int8_t)b;
+  // Drawn with the bank of a sheet of the very same colours (sheetBank), as last time.
+  BmSpriteSheet *s = &g->sheets[sheet];
+  if (palette == 0 && s->pSharedPalette != NULL && s->bank < BM_GAME_BANKS && g->sheetTile[sheet] != BM_GAME_NO_TILES)
+  {
+    uint8_t o = g->bankSheet[s->bank];
+    if (o != 0xFF && g->bankPalette[s->bank] == 0 && g->sheets[o].pPalette == s->pSharedPalette && s->paletteCount == 1 &&
+        g->sheets[o].paletteCount == 1)
+    {
+      s->tileBase = g->sheetTile[sheet];
+      return (int8_t)s->bank;
+    }
+  }
+  return -1;
+}
+
 int8_t bmGameSheetBank(BmGame *g, int8_t sheet, uint8_t palette)
 {
   if (sheet < 0 || (uint8_t)sheet >= g->sheetCount) return -1;
   if (palette >= g->sheets[sheet].paletteCount) palette = 0;
+  int8_t held = bankHeld(g, sheet, palette);
+  if (held >= 0)
+  {
+    noteUsed(g, sheet);
+    return held;
+  }
+  return sheetBankGiven(g, sheet, palette);
+}
+
+__attribute__((noinline)) static int8_t sheetBankGiven(BmGame *g, int8_t sheet, uint8_t palette)
+{
+  // A sheet that found no room stays missing a few frames before it is tried again: while every
+  // bank is in use it would not find any, and trying costs (on the SNES) as much as drawing it.
+  static int8_t s_missSheet = -1;
+  static uint8_t s_missPalette;
+  static uint16_t s_missFrame;
+  if (sheet == s_missSheet && palette == s_missPalette && (uint16_t)((uint16_t)g->frame - s_missFrame) < 8)
+  {
+    g->spriteMisses++;
+    return -1;
+  }
+  int8_t got = sheetBankTry(g, sheet, palette);
+  if (got < 0)
+  {
+    s_missSheet = sheet;
+    s_missPalette = palette;
+    s_missFrame = (uint16_t)g->frame;
+  }
+  else if (sheet == s_missSheet) s_missSheet = -1;
+  return got;
+}
+
+static int8_t sheetBankTry(BmGame *g, int8_t sheet, uint8_t palette)
+{
   uint16_t misses = g->spriteMisses;
   int8_t bank = sheetBank(g, sheet, palette);
   if (g->spriteMisses == misses)
@@ -403,6 +466,47 @@ int8_t bmGameSheetBank(BmGame *g, int8_t sheet, uint8_t palette)
     if (!player) pairSheet[n] = g->bankSheet[b], pairPalette[n++] = g->bankPalette[b];
   }
   if (n == 0) return bank;   // nothing to make room with: it stays missing (counted)
+  // Only a bank short (its tiles are there or fit): the bank of the pair drawn longest ago is
+  // given to it, if that was not drawn this frame or the last. No tiles move: forgetting all
+  // would copy all of sprite memory again, which takes the SNES several frames, the sprites
+  // shown meanwhile with other tiles.
+  const BmSpriteSheet *s = &g->sheets[sheet];
+  if (g->sheetTile[sheet] != BM_GAME_NO_TILES || (uint32_t)g->tileNext + s->tileCount <= BM_GAME_OBJ_TILES)
+  {
+    uint8_t oldest = 0;
+    for (uint8_t k = 1; k < n; k++)
+      if (drawnAgo(g, pairSheet[k]) > drawnAgo(g, pairSheet[oldest])) oldest = k;
+    if (drawnAgo(g, pairSheet[oldest]) <= 1) return bank;   // all in use: it stays missing (counted)
+    for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+      if (g->bankSheet[b] == pairSheet[oldest] && g->bankPalette[b] == pairPalette[oldest]) g->bankSheet[b] = 0xFF;
+    g->spriteMisses = misses;
+    bank = sheetBank(g, sheet, palette);
+    if (bank >= 0) noteUsed(g, sheet);
+    return bank;
+  }
+  // Its tiles fit but no bank is free, and every bank holds a pair drawn this frame or the
+  // last: forgetting them would bring them all back and this one would miss again, every frame
+  // (all of sprite memory copied each time; with few banks, the SNES's). It stays missing
+  // (counted).
+  bool stale = false;
+  for (uint8_t k = 0; k < n; k++) stale |= drawnAgo(g, pairSheet[k]) > 1;
+  if (!stale && g->sheetTile[sheet] != BM_GAME_NO_TILES) return bank;
+  // Its tiles do not fit: all of sprite memory is given out anew only if the sheets drawn this
+  // frame or the last and this one fit in it then. Else it stays missing (counted): forgetting
+  // would bring the others back and this one would miss again, sprite memory copied anew each
+  // time (sprites shown with other tiles meanwhile).
+  if (g->sheetTile[sheet] == BM_GAME_NO_TILES)
+  {
+    uint32_t need = s->tileCount;
+    for (uint8_t k = 0; k < g->sheetCount; k++)
+    {
+      if (k == (uint8_t)sheet || g->sheetTile[k] == BM_GAME_NO_TILES || drawnAgo(g, k) > 1) continue;
+      bool player = false;
+      for (uint8_t i = 0; i < g->playerSheetCount; i++) player |= g->playerSheets[i] == (int8_t)k;
+      if (!player) need += g->sheets[k].tileCount;
+    }
+    if ((uint32_t)g->tileFloor + need > BM_GAME_OBJ_TILES) return bank;
+  }
   // Most recently drawn first (insertion sort: a few pairs).
   for (uint8_t i = 1; i < n; i++)
     for (uint8_t j = i; j > 0 && drawnAgo(g, pairSheet[j]) < drawnAgo(g, pairSheet[j - 1]); j--)
@@ -438,11 +542,25 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
   if (palette >= s->paletteCount) palette = 0;
   for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
     if (g->bankSheet[b] == (uint8_t)sheet && g->bankPalette[b] == palette) return (int8_t)b;
+  // Still drawn with the bank of a sheet of the very same colours (below), as last time.
+  if (palette == 0 && s->paletteCount == 1 && s->pSharedPalette != NULL && s->bank < BM_GAME_BANKS &&
+      g->sheetTile[sheet] != BM_GAME_NO_TILES)
+  {
+    uint8_t o = g->bankSheet[s->bank];
+    if (o != 0xFF && g->bankPalette[s->bank] == 0 && g->sheets[o].paletteCount == 1 && g->sheets[o].pPalette == s->pSharedPalette)
+    {
+      s->tileBase = g->sheetTile[sheet];
+      return (int8_t)s->bank;
+    }
+  }
   // Its tiles first; a sheet that does not fit is not drawn.
   if (g->sheetTile[sheet] == BM_GAME_NO_TILES)
   {
     if ((uint32_t)g->tileNext + s->tileCount > BM_GAME_OBJ_TILES || bmSpriteSheetLoadTiles(s, g->tileNext) != BM_SUCCESS)
     {
+#ifdef BM_DEBUG_MISSES
+      printf("miss tiles sheet %d (%s) next %u count %u\n", sheet, bmPackString(g->pPack, s->nameId), g->tileNext, s->tileCount);
+#endif
       g->spriteMisses++;
       return -1;
     }
@@ -453,12 +571,32 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
   {
     s->tileBase = g->sheetTile[sheet];
   }
+  // A bank with the very same colours (sprites cooked to share a palette: profile snes) is
+  // this sheet's too: it is drawn with it, the bank stays the other's.
+  if (palette == 0 && s->paletteCount == 1)
+    for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+    {
+      if (g->bankSheet[b] == 0xFF || g->bankPalette[b] != 0) continue;
+      const BmSpriteSheet *o = &g->sheets[g->bankSheet[b]];
+      if (o->paletteCount == 1 && (o->pPalette == s->pPalette || memcmp(o->pPalette, s->pPalette, 32) == 0))
+      {
+        s->bank = b;
+        s->pSharedPalette = o->pPalette;
+        return (int8_t)b;
+      }
+    }
   // A free bank; with none, one with another palette of the sheet will do.
   int8_t bank = -1;
   for (uint8_t b = 0; b < BM_GAME_BANKS && bank < 0; b++)
     if (g->bankSheet[b] == 0xFF) bank = (int8_t)b;
   if (bank < 0)
   {
+#ifdef BM_DEBUG_MISSES
+    printf("miss bank sheet %d (%s) palette %u banks", sheet, bmPackString(g->pPack, s->nameId), palette);
+    for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+      printf(" %d:%s/%u", g->bankSheet[b], g->bankSheet[b] == 0xFF ? "-" : bmPackString(g->pPack, g->sheets[g->bankSheet[b]].nameId), g->bankPalette[b]);
+    printf("\n");
+#endif
     g->spriteMisses++;
     for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
       if (g->bankSheet[b] == (uint8_t)sheet) return (int8_t)b;
@@ -474,11 +612,6 @@ static int8_t sheetBank(BmGame *g, int8_t sheet, uint8_t palette)
 // The built-in sprites' banks.
 static void loadBuiltinPalettes(void)
 {
-  // Bank 13: a struck object's flash, every colour white (hits.h).
-  BmColor flash[16];
-  for (int c = 0; c < 16; c++) flash[c] = bmColorRGB(31, 31, 31);
-  bmPaletteLoadObj(BM_HITS_FLASH_BANK * 16, flash, 16);
-
   // Banks 14 and 15: the built-in figure and the placeholder frame.
   BmColor pal[32];
   memset(pal, 0, sizeof(pal));
@@ -491,6 +624,11 @@ static void loadBuiltinPalettes(void)
   pal[16 + 1] = bmColorRGB(4, 31, 31);
   pal[16 + 2] = bmColorRGB(31, 31, 31);   // a snowflake (story.c)
   bmPaletteLoadObj(14 * 16, pal, 32);
+  // Bank 13: a struck object's flash, every colour white (hits.h). (Last: on the SNES it has
+  // the built-in figure's palette, hal_snes.c.)
+  BmColor flash[16];
+  for (int c = 0; c < 16; c++) flash[c] = bmColorRGB(31, 31, 31);
+  bmPaletteLoadObj(BM_HITS_FLASH_BANK * 16, flash, 16);
 }
 
 // The player's sheets (kept from room to room) and their tiles, first in sprite memory after
@@ -498,15 +636,22 @@ static void loadBuiltinPalettes(void)
 static void loadPlayerSprites(BmGame *g)
 {
   for (uint8_t i = 0; i < g->playerSheetCount; i++)
-    if (g->playerSheets[i] >= 0) g->sheetHeld &= ~(1u << g->playerSheets[i]);
+    if (g->playerSheets[i] >= 0) g->sheetHeld &= ~((uint32_t)1 << g->playerSheets[i]);
   findPlayer(g);
   g->builtinTile = 0;
   g->tileFloor = BUILTIN_TILES;
   for (uint8_t i = 0; i < g->playerSheetCount; i++)
   {
     BmSpriteSheet *s = &g->sheets[g->playerSheets[i]];
-    g->sheetHeld |= 1u << g->playerSheets[i];
+    g->sheetHeld |= (uint32_t)1 << g->playerSheets[i];
     g->sheetTile[g->playerSheets[i]] = BM_GAME_NO_TILES;
+    if (BM_GAME_STREAM_PLAYER && (uint32_t)g->tileFloor + bmSpriteSheetFrameTiles(s) <= BM_GAME_OBJ_TILES && bmSpriteSheetStream(s, g->tileFloor))
+    {
+      g->sheetTile[g->playerSheets[i]] = g->tileFloor;
+      g->tileFloor = (uint16_t)(g->tileFloor + s->streamTiles);
+      bmSpriteSheetLoadPalette(s, g->playerPalettes[i], i);
+      continue;
+    }
     if ((uint32_t)g->tileFloor + s->tileCount > BM_GAME_OBJ_TILES || bmSpriteSheetLoadTiles(s, g->tileFloor) != BM_SUCCESS) continue;
     g->sheetTile[g->playerSheets[i]] = g->tileFloor;
     g->tileFloor = (uint16_t)(g->tileFloor + s->tileCount);
@@ -544,7 +689,7 @@ static void loadSprites(BmGame *g)
   g->sparkSheet = bmGameSheetFind(g, 0xFFFF, "spark");
   g->debrisSheet = bmGameSheetFind(g, 0xFFFF, "debris");
   g->splashSheet = bmGameSheetFind(g, 0xFFFF, "splash");
-  for (int8_t k = 0; k < (int8_t)g->sheetCount; k++) g->sheetHeld |= 1u << k;
+  for (int8_t k = 0; k < (int8_t)g->sheetCount; k++) g->sheetHeld |= (uint32_t)1 << k;
   loadPlayerSprites(g);
   bindObjectSprites(g);
 
@@ -653,23 +798,59 @@ static uint8_t playerLayerPaletteNow(const BmGame *g, uint8_t i)
 }
 
 // The player's figure as it stands now: its layers' sheets and pose (figure.h).
+// What the player's pose is worked out from (but the animations' timers): while it stays the
+// same (most frames: an animation step shows for several) the pose is the one of last time.
+typedef struct PoseInput
+{
+  const uint8_t *sheetData[BM_FIGURE_MAX_LAYERS];
+  const BmSpriteSheet *sheets[BM_FIGURE_MAX_LAYERS];
+  uint16_t step[BM_FIGURE_MAX_LAYERS];
+  uint8_t anim[BM_FIGURE_MAX_LAYERS], finished[BM_FIGURE_MAX_LAYERS], angles[BM_FIGURE_MAX_LAYERS];
+  uint16_t figure;
+  uint8_t layerCount, played, left, up;
+} PoseInput;
+
 static void playerPose(const BmGame *g, const BmSpriteSheet *sheets[BM_FIGURE_MAX_LAYERS], BmFigurePose *pose)
 {
-  BmFigure f = g->playerFigure;
+  static PoseInput s_last;
+  static BmFigurePose s_pose;
+  static bool s_have;
+  const BmFigure *figure = &g->playerFigure;
   BmAnimState states[BM_FIGURE_MAX_LAYERS];
-  uint8_t angles[BM_FIGURE_MAX_LAYERS];
+  PoseInput in;
+  memset(&in, 0, sizeof(in));
   bool left = g->player.facing < 0, up = g->player.flipped;
+  in.figure = figure->nameId;
+  in.layerCount = figure->layerCount;
+  in.left = left;
+  in.up = up;
   for (uint8_t i = 0; i < BM_FIGURE_MAX_LAYERS; i++)
   {
-    int8_t s = i < f.layerCount ? layerSheet(g, i) : -1;
+    int8_t s = i < figure->layerCount ? layerSheet(g, i) : -1;
     sheets[i] = s >= 0 ? &g->sheets[s] : NULL;
     const BmFigureLayerState *l = &g->playerLayers[i];
     states[i] = i == 0 ? g->playerAnim : l->anim;
-    angles[i] = bmAngleOfDrawing(l->angle, left, up);
+    in.sheets[i] = sheets[i];
+    in.sheetData[i] = sheets[i] != NULL ? sheets[i]->pData : NULL;
+    in.anim[i] = states[i].anim;
+    in.step[i] = states[i].step;
+    in.finished[i] = states[i].finished;
+    in.angles[i] = bmAngleOfDrawing(l->angle, left, up);
     // A layer a script plays goes its own way.
-    if (i != 0 && (l->flags & BM_LAYER_PLAYED)) f.layers[i].mode = BM_FIGURE_OWN;
+    if (i != 0 && (l->flags & BM_LAYER_PLAYED)) in.played |= (uint8_t)(1u << i);
   }
-  bmFigurePose(&f, sheets, states, angles, left, up, pose);
+  if (s_have && memcmp(&in, &s_last, sizeof(in)) == 0)
+  {
+    *pose = s_pose;
+    return;
+  }
+  BmFigure f = *figure;
+  for (uint8_t i = 1; i < BM_FIGURE_MAX_LAYERS; i++)
+    if (in.played & (1u << i)) f.layers[i].mode = BM_FIGURE_OWN;
+  bmFigurePose(&f, sheets, states, in.angles, left, up, pose);
+  s_last = in;
+  s_pose = *pose;
+  s_have = true;
 }
 
 int32_t bmGameLayerCall(BmGame *g, uint16_t api, const int32_t *args)
@@ -965,8 +1146,9 @@ static void updateCamera(BmGame *g)
   bmRoomSetCamera(&g->room, cx, cy);
 }
 
-// The echo's delay lines.
-static int8_t s_echo[2 * BM_SOUND_ECHO_MAX] BM_EWRAM_BSS;
+// The echo's delay lines: echo_line.c's, or a program's own (shorter: the multiboot images').
+extern int8_t bm_echo_line[];
+extern const uint16_t bm_echo_line_samples;
 
 // A room's acoustics (room-format.md §1): `acoustics` names a preset, `echo` (ms),
 // `echo_feedback`, `echo_damping` and `muffle` (0-255) change it or make one of their own.
@@ -1031,7 +1213,7 @@ static void enterRoomSound(BmGame *g)
 {
   if (g->pSoundFrom != g->pPack->pData || g->sound.pPack != g->pPack)
   {
-    bmSoundInit(&g->sound, g->pPack, s_echo);
+    bmSoundInitSized(&g->sound, g->pPack, bm_echo_line, bm_echo_line_samples);
     bmSoundSetEffectEcho(&g->sound, bmGameEffectEchoMemory());
     g->pSoundFrom = g->pPack->pData;
     bmHalAudioStart();
@@ -1801,7 +1983,7 @@ bool bmGameStrikePlayerWith(BmGame *g, int32_t amount, int32_t fromX, uint8_t el
 // frames; [0] the whole frame's most. Read with the debugger or bmlink's `check`.
 #ifdef BM_PROFILE
 uint32_t bm_frame_profile[16] BM_EWRAM_BSS;
-static uint32_t s_profileAt;
+static uint32_t s_profileAt BM_EWRAM_BSS;
 #  define PROFILE_START() (s_profileAt = bmHalCycles())
 #  define PROFILE(n)                                     \
     do                                                   \
@@ -1990,6 +2172,8 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   uint16_t taken = g->dialogue == 0 ? bmCommandsFrame(g, keys, previous) : 0;
   // Attachments first: what they decide this frame moves the player this frame.
   PROFILE(1);
+  g->keysNow = keys;
+  g->keysBefore = (uint16_t)(previous | taken);
   bmAttachmentsFrame(g, keys, (uint16_t)(previous | taken));
   PROFILE(2);
   // A lock (a swing) takes walking and jumping away; set this frame, it already counts.
@@ -2126,6 +2310,7 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   bmAttachmentsRoomFrame(g);
   PROFILE(4);
   bmActorsFrame(g);
+  bmAttachmentsTouchFrame(g);
   PROFILE(5);
   // Objects the engine moves (projectiles).
   bmActorsMove(g);
@@ -2167,15 +2352,18 @@ void bmGameFrame(BmGame *g, uint16_t keys)
   if (g->reflect.on) bmReflectSplashes(g, before, events);
   PROFILE(6);
   updateCamera(g);
-  updateSprites(g);
-  PROFILE(7);
-  bmEffectsPresent(g);
-  bmGameStoryPresent(g);   // (a beam: set_beam, story.c; over the effects' windows)
-  PROFILE(8);
-  bmLightPresent(g);
-  PROFILE(9);
-  bmReflectPresent(g);
-  PROFILE(10);
+  if (!g->presentSkip)
+  {
+    updateSprites(g);
+    PROFILE(7);
+    bmEffectsPresent(g);
+    bmGameStoryPresent(g);   // (a beam: set_beam, story.c; over the effects' windows)
+    PROFILE(8);
+    bmLightPresent(g);
+    PROFILE(9);
+    bmReflectPresent(g);
+    PROFILE(10);
+  }
   hudFrame(g);
   bmUiPresent(&g->ui);
   PROFILE(11);

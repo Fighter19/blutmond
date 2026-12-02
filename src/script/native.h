@@ -16,7 +16,7 @@
 #include "vm.h"
 
 #define BM_NATIVE_MAGIC 0x414E4D42u   // "BMNA"
-#define BM_NATIVE_VERSION 2   // 2: an image holds several modules (one per class)
+#define BM_NATIVE_VERSION 3   // 2: an image holds several modules (one per class); 3: a 16-bit budget
 #define BM_NATIVE_CHUNK_HEADER 16
 
 // Machines a native module can be built for (the chunk's target field).
@@ -57,7 +57,7 @@ typedef struct BmVmNativeCtx
   BmVmInstance *pInstance;
   const BmVmNativeRt *pRt;
   const BmVmModule *pModule;
-  int32_t budget;        // instructions left
+  int16_t budget;        // instructions left (BM_VM_BUDGET at most: 16 bits, a test every block)
   uint16_t registers;    // registers in use by the functions being run
   uint8_t depth;         // calls inside each other
 } BmVmNativeCtx;

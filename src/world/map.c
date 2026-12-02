@@ -57,17 +57,35 @@ void bmMapEnterRoom(BmGame *g)
 
 // The cell of the current room the player is in (the map's numbering), -1 if none; and where
 // on the map it is.
+// The map cell (0..n-1) that pixel v of a room `size` pixels long is in, n cells to it. The
+// pixels of the cell last worked out are kept: within them no division (each frame).
+typedef struct { int32_t n, size, from, to, cell; } CellSpan;
+static int32_t cellOf(CellSpan *c, int32_t v, int32_t n, int32_t size)
+{
+  if (n <= 0) return n - 1;
+  if (v <= 0 || size == 0) return 0;
+  if (c->n == n && c->size == size && v >= c->from && v < c->to) return c->cell;
+  int32_t cell = v * n / size;
+  if (cell >= n) cell = n - 1;
+  c->n = n;
+  c->size = size;
+  c->cell = cell;
+  // The first pixel of a cell k is the smallest v with v * n / size >= k.
+  c->from = cell == 0 ? 1 : (cell * size + n - 1) / n;
+  c->to = cell == n - 1 ? INT32_MAX : ((cell + 1) * size + n - 1) / n;
+  return cell;
+}
+
 static int32_t playerCell(const BmGame *g, int16_t *pX, int16_t *pY)
 {
+  static CellSpan s_x, s_y;
   const BmMap *m = &g->map;
   if (m->pChunk == NULL || m->room < 0) return -1;
   const uint8_t *e = roomEntry(m, m->room);
   int32_t w = e[6], h = e[7];
   int32_t px = BM_FIX_INT(g->player.x), py = BM_FIX_INT(g->player.y) - 1;   // the feet stand on the cell below
-  int32_t cx = px <= 0 || g->room.widthPx == 0 ? 0 : px * w / g->room.widthPx;
-  int32_t cy = py <= 0 || g->room.heightPx == 0 ? 0 : py * h / g->room.heightPx;
-  if (cx >= w) cx = w - 1;
-  if (cy >= h) cy = h - 1;
+  int32_t cx = cellOf(&s_x, px, w, g->room.widthPx);
+  int32_t cy = cellOf(&s_y, py, h, g->room.heightPx);
   if (pX) *pX = (int16_t)(rd16s(e + 2) + cx);
   if (pY) *pY = (int16_t)(rd16s(e + 4) + cy);
   return bmRead16(e + 8) + cy * w + cx;

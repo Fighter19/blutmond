@@ -20,6 +20,7 @@ typedef struct Fields
 } Fields;
 
 static Fields fieldsOf(const BmGame *g, const BmDataTable *t);
+static void parseAll(const BmGame *g);
 
 // The table of the structure named Command and its fields, found once per pack.
 static const uint8_t *s_from;
@@ -43,7 +44,11 @@ static bool commandTable(const BmGame *g, BmDataTable *pTable)
       const char *name = bmPackString(g->pPack, bmRead16(p));
       if (name != NULL && strcmp(name, "Command") == 0) s_have = bmDataFindTable(g->pPack, bmRead16(p), &s_table);
     }
-    if (s_have) s_fields = fieldsOf(g, &s_table);
+    if (s_have)
+    {
+      s_fields = fieldsOf(g, &s_table);
+      parseAll(g);
+    }
   }
   *pTable = s_table;
   return s_have;
@@ -115,11 +120,26 @@ static uint16_t tokenButton(const char *t, size_t n)
   return 0;
 }
 
-// How many directions the input has if it matches the history for `button` now, else -1.
-static int32_t matches(const BmGame *g, const char *input, uint16_t button, int8_t facing)
+// An input read from its text once per pack ("Back_Down_Fwd_Attack": the directions, numpad
+// facing right, then the button): looking for one at a press read every command's text again,
+// a few frames' worth of strings at the press of a button.
+typedef struct Parsed
 {
-  uint8_t dirs[8];
-  int32_t n = 0;
+  const uint8_t *record;
+  uint16_t button;    // BM_KEY_*; 0: the input does not read
+  uint8_t index;      // the record's (its key: bmDataRecordKey)
+  uint8_t count;      // directions
+  uint8_t dirs[4];    // two to a byte, the first low
+} Parsed;
+#define MAX_PARSED 20   // (the test level has 17, with Mitsuki's 19)
+static Parsed s_parsed[MAX_PARSED] BM_EWRAM_BSS;
+static uint8_t s_parsedCount;
+
+static void parse(const char *input, Parsed *pOut)
+{
+  pOut->button = 0;
+  pOut->count = 0;
+  memset(pOut->dirs, 0, sizeof(pOut->dirs));
   uint16_t key = 0;
   for (const char *p = input; *p != 0;)
   {
@@ -127,14 +147,50 @@ static int32_t matches(const BmGame *g, const char *input, uint16_t button, int8
     size_t len = end != NULL ? (size_t)(end - p) : strlen(p);
     uint8_t d;
     if (end == NULL) key = tokenButton(p, len);
-    else if (n < 8 && tokenDirection(p, len, &d)) dirs[n++] = d;
-    else return -1;
+    else if (pOut->count < 8 && tokenDirection(p, len, &d))
+    {
+      pOut->dirs[pOut->count / 2] |= (uint8_t)(d << (4 * (pOut->count & 1)));
+      pOut->count++;
+    }
+    else return;
     p = end != NULL ? end + 1 : p + len;
   }
-  if (key != button || n == 0) return -1;
+  if (pOut->count != 0) pOut->button = key;
+}
+
+static void parseAll(const BmGame *g)
+{
+  const BmDataTable *t = &s_table;
+  Fields f = s_fields;
+  s_parsedCount = 0;
+  if (f.input < 0 || f.behaviour < 0) return;
+  for (uint16_t r = 0; r < t->recordCount && r < 256 && s_parsedCount < MAX_PARSED; r++)
+  {
+    const uint8_t *record = bmDataRecord(t, bmDataRecordKey(t, r));
+    if (record == NULL) continue;
+    const char *input = bmPackString(g->pPack, (uint16_t)readField(t, record, f.input));
+    if (input == NULL) continue;
+    Parsed *q = &s_parsed[s_parsedCount];
+    parse(input, q);
+    if (q->button == 0) continue;
+    q->record = record;
+    q->index = (uint8_t)r;
+    s_parsedCount++;
+  }
+}
+
+// How many directions the input has if it matches the history for `button` now, else -1.
+static int32_t matches(const BmGame *g, const Parsed *pInput, uint16_t button, int8_t facing)
+{
+  if (pInput->button != button) return -1;
+  int32_t n = pInput->count;
+  uint8_t dirs[8];
   // Facing left, the directions are mirrored.
-  if (facing < 0)
-    for (int32_t i = 0; i < n; i++) dirs[i] = (uint8_t)(dirs[i] + 2 - 2 * ((dirs[i] - 1) % 3));
+  for (int32_t i = 0; i < n; i++)
+  {
+    uint8_t d = (uint8_t)((pInput->dirs[i / 2] >> (4 * (i & 1))) & 15);
+    dirs[i] = facing < 0 ? (uint8_t)(d + 2 - 2 * ((d - 1) % 3)) : d;
+  }
   // From the newest: the last direction began at most LAST_STEP_FRAMES ago, each one before it
   // at most STEP_FRAMES before the next (other directions between them are passed over).
   uint16_t now = (uint16_t)g->frame, next = now, gap = LAST_STEP_FRAMES;
@@ -176,16 +232,14 @@ uint32_t bmCommandsMatch(BmGame *g, uint16_t button)
   if (f.input < 0 || f.behaviour < 0) return 0;
   uint32_t best = 0;
   int32_t bestLength = 0;
-  for (uint16_t r = 0; r < t.recordCount; r++)
+  for (uint8_t r = 0; r < s_parsedCount; r++)
   {
-    uint32_t key = bmDataRecordKey(&t, r);
-    const uint8_t *record = bmDataRecord(&t, key);
-    if (record == NULL || !owns(g, (uint32_t)readField(&t, record, f.weapon), (uint32_t)readField(&t, record, f.charm))) continue;
-    const char *input = bmPackString(g->pPack, (uint16_t)readField(&t, record, f.input));
-    int32_t length = input != NULL ? matches(g, input, button, facing) : -1;
+    const Parsed *q = &s_parsed[r];
+    if (q->button != button || !owns(g, (uint32_t)readField(&t, q->record, f.weapon), (uint32_t)readField(&t, q->record, f.charm))) continue;
+    int32_t length = matches(g, q, button, facing);
     if (length > bestLength)
     {
-      best = key;
+      best = bmDataRecordKey(&t, q->index);
       bestLength = length;
     }
   }

@@ -79,6 +79,12 @@ typedef struct BmActors
   uint32_t keepClass[BM_ACTORS_MAX], keepModule[BM_ACTORS_MAX], keepLayout[BM_ACTORS_MAX], keepState[BM_ACTORS_MAX];
   uint8_t object[BM_ACTORS_MAX];       // index into the game's objects; 0xFF: made at run time
   uint8_t roomCount;                   // the room's objects; those made at run time come after
+  // Which of the game's objects an actor has (bmActorsOwnObject), worked out once for the
+  // actors there are: ownedEpoch counts the rooms entered, ownedFor is it and the count it was
+  // worked out for.
+  uint8_t owned[(64 + 7) / 8];
+  uint16_t ownedEpoch, ownedFor;
+  uint8_t ownedCount;
   int8_t sheet[BM_ACTORS_MAX];         // sprite sheet, or -1
   int32_t homeX[BM_ACTORS_MAX], homeY[BM_ACTORS_MAX];
   uint8_t pendingDoor;                 // object index + 1 of a door to go through after the frame
@@ -158,6 +164,8 @@ void bmActorsVerifyInUse(struct BmGame *pGame);
 /// lazily, vm.h): functions of `words` code words at most in all (one too long for that waits).
 /// False when all is verified.
 bool bmActorsVerifySome(struct BmGame *pGame, uint32_t words);
+/// The hash of a pack string (an item's or record's key by its name), kept for names asked often.
+uint32_t bmActorsNameHash(const struct BmGame *pGame, uint16_t name);
 
 void bmActorsEnterRoom(struct BmGame *pGame, bool fresh);
 

@@ -27,6 +27,10 @@
 
 // Game buttons: what the keys mean to attachments (press/release get these names).
 #define BM_ATTACH_BUTTONS(X) \
+  X(Up,     BM_KEY_UP) \
+  X(Down,   BM_KEY_DOWN) \
+  X(Left,   BM_KEY_LEFT) \
+  X(Right,  BM_KEY_RIGHT) \
   X(Jump,   BM_KEY_A) \
   X(Attack, BM_KEY_B) \
   X(Dash,   BM_KEY_L) \
@@ -49,7 +53,7 @@ typedef struct BmAttachments
   // Derived: the class in the actors' class table, or -1 (not in the pack now: the slot rests).
   int16_t cls[BM_ATTACH_SLOTS];
   uint16_t occupied;                      // a bit per slot with an attachment: nothing to do if 0
-  uint16_t buttonName[8];                 // string ids of the game buttons' names
+  uint16_t buttonName[12];                // string ids of the game buttons' names
 } BmAttachments;
 
 struct BmGame;
@@ -96,6 +100,9 @@ void bmAttachmentsBodyEvents(struct BmGame *pGame, uint32_t bodyEvents);
 
 /// The room's attachments, once a frame before the room's objects: tick, state code, lifetimes.
 void bmAttachmentsRoomFrame(struct BmGame *pGame);
+/// touched(object), untouched(object) to the attachments: the room's named objects the player
+/// began or stopped touching (after the objects' frame).
+void bmAttachmentsTouchFrame(struct BmGame *pGame);
 
 /// Before the room is left (still loaded): detaches the room's attachments.
 void bmAttachmentsLeaveRoom(struct BmGame *pGame);

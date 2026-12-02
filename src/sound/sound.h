@@ -25,7 +25,11 @@
 #define BM_SOUND_FRAME_SAMPLES 304
 #define BM_SOUND_VOICES 8
 #define BM_SOUND_TICKS_PER_BEAT 24
-#define BM_SOUND_ECHO_MAX 4096        // samples of delay per side
+#ifdef BM_PLATFORM_SNES
+#  define BM_SOUND_ECHO_MAX 16        // (no mixing on the main processor: sound_snes.c)
+#else
+#  define BM_SOUND_ECHO_MAX 4096      // samples of delay per side
+#endif
 
 #define BM_SOUND_SONG_HEADER 40
 #define BM_SOUND_INSTRUMENT_SIZE 28
@@ -122,11 +126,13 @@ typedef struct BmSound
   uint8_t echoFeedback, echoDamping, muffle;
   uint16_t echoPosition;
   int16_t echoLow[2], mixLow[2];       // the low passes' last values (left, right; 8.8)
-  int8_t *pEchoLeft, *pEchoRight;      // BM_SOUND_ECHO_MAX samples each, or NULL: no echo
+  int8_t *pEchoLeft, *pEchoRight;      // echoMax samples each, or NULL: no echo
   // The effects' own echo (the room's acoustics, when they leave the music to its song): its
   // lines (NULL: the effects dry), place and filters.
   int8_t *pFxEcho;                     // left, then right after BM_SOUND_ECHO_MAX
   uint16_t fxEchoPosition;
+  uint16_t fxRinging;                  // frames the effects' echo may still be heard (0: silent)
+  uint16_t echoMax;                    // samples a side of pEchoLeft's memory (bmSoundInitSized)
   int16_t fxEchoLow[2], fxMixLow[2];
   // For tests and the budget display.
   uint32_t outputCrc;                  // over everything mixed so far
@@ -135,6 +141,9 @@ typedef struct BmSound
 
 /// `pEcho` is memory for the echo (2 * BM_SOUND_ECHO_MAX bytes), or NULL for none.
 void bmSoundInit(BmSound *pSound, const BmPack *pPack, int8_t *pEcho);
+/// The same with memory for `echoSamples` a side (2 * echoSamples bytes; at most
+/// BM_SOUND_ECHO_MAX): a longer echo, a song's or a room's, comes back after that many.
+void bmSoundInitSized(BmSound *pSound, const BmPack *pPack, int8_t *pEcho, uint16_t echoSamples);
 
 /// Memory for the effects' echo in a room with acoustics (2 * BM_SOUND_ECHO_MAX bytes for its
 /// lines, then 2 * BM_SOUND_FRAME_SAMPLES for a frame of their output; zeroed), or NULL: the

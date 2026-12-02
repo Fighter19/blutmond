@@ -696,7 +696,7 @@ Cooked cook(const Sprite &s, const Profile &profile, Report &report)
 
 std::vector<uint8_t> chunk(const Sprite &s, const Cooked &c, uint16_t nameId, const std::vector<uint16_t> &animationNames,
                            const std::vector<uint16_t> &boxNameIds, const std::vector<uint16_t> &paletteNameIds,
-                           const std::vector<uint16_t> &pointNameIds)
+                           const std::vector<uint16_t> &pointNameIds, bool snesTiles)
 {
   std::vector<uint8_t> b;
   auto u8 = [&](int v) { b.push_back(uint8_t(v)); };
@@ -707,13 +707,30 @@ std::vector<uint8_t> chunk(const Sprite &s, const Cooked &c, uint16_t nameId, co
   for (const CookedFrame &f : c.frames) pieces += f.pieces.size();
   for (const CookedFrame &f : c.frames) boxes += f.boxes.size();
   for (const Animation &a : s.animations) steps += a.steps.size();
-  // The tiles, packed (sprite-format.md "Packed tiles") when that is smaller.
+  // The tiles, packed (sprite-format.md "Packed tiles") when that is smaller. For the SNES
+  // (flags bit 1) in its bit planes and never packed: the runtime copies a frame's tiles
+  // straight from the pack while the game runs (its sprite memory is too small to hold a
+  // figure's every frame).
   std::vector<uint8_t> tileBytes;
   for (const auto &t : c.tiles)
+  {
+    if (snesTiles)
+    {
+      for (int planes = 0; planes < 4; planes += 2)
+        for (int y = 0; y < 8; y++)
+          for (int plane = planes; plane < planes + 2; plane++)
+          {
+            uint8_t bits = 0;
+            for (int x = 0; x < 8; x++) bits = uint8_t(bits << 1 | ((t[size_t(y * 8 + x)] >> plane) & 1));
+            tileBytes.push_back(bits);
+          }
+      continue;
+    }
     for (int y = 0; y < 8; y++)
       for (int x = 0; x < 8; x += 2) tileBytes.push_back(uint8_t(t[size_t(y * 8 + x)] | (t[size_t(y * 8 + x + 1)] << 4)));
-  std::vector<uint8_t> packed = packTiles(tileBytes);
-  bool isPacked = packed.size() < tileBytes.size();
+  }
+  std::vector<uint8_t> packed = snesTiles ? std::vector<uint8_t>{} : packTiles(tileBytes);
+  bool isPacked = !snesTiles && packed.size() < tileBytes.size();
   const std::vector<uint8_t> &tileData = isPacked ? packed : tileBytes;
 
   // Version 3: the header goes on with the boxes' tables (version 2: 52 bytes; a version 1
@@ -753,7 +770,7 @@ std::vector<uint8_t> chunk(const Sprite &s, const Cooked &c, uint16_t nameId, co
   u32(namesAt);
   u16(uint32_t(boxes));
   u8(int(c.boxNames.size()));
-  u8(isPacked ? 1 : 0);   // flags: bit 0 the tiles are packed
+  u8((isPacked ? 1 : 0) | (snesTiles ? 2 : 0));   // flags: bit 0 the tiles are packed, bit 1 in the SNES's bit planes
   u16(palettes);
   u16(0);
   if (withPoints)

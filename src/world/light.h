@@ -63,6 +63,9 @@ typedef struct BmLight
   // (one without), on entering; each frame the nearest is copied, when it is not shown already.
   uint8_t cacheSteps;
   int8_t shownStep;          // the step in palette memory (-1: none)
+  // The intensity of each step of the flicker (as stepIntensity has it), worked out when a
+  // room is entered: picking the nearest every frame divides nothing.
+  int32_t stepAt[BM_LIGHT_CACHE_STEPS];
 } BmLight;
 
 /// A room was shown: reads its light (none: the sprite banks get their own colours back).

@@ -365,3 +365,9 @@ uint32_t bmHalHostLinkExchangeWait(uint32_t masterWord)
   while (!tryExchange(masterWord, &in)) {}
   return in;
 }
+
+bool bmHalSelfTest(uint8_t index, const char **pName, int32_t *pFailed)
+{
+  (void)index, (void)pName, (void)pFailed;
+  return false;   // (nothing of its own to test)
+}

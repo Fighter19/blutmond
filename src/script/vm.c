@@ -65,6 +65,12 @@ static const uint8_t *classAt(const BmVmModule *m, uint16_t cls)
   return m->pClasses + (uint32_t)cls * BM_VM_CLASS_SIZE;
 }
 
+// The storage flags of field `field` of class `cls` (BM_SCRIPT_FIELD_*).
+static uint8_t fieldFlags(const BmVmModule *m, uint16_t cls, uint16_t field)
+{
+  return m->pData[rd32(classAt(m, cls) + BM_VM_CLASS_FIELDS_AT) + (uint32_t)field * BM_VM_FIELD_SIZE + 3];
+}
+
 static const uint8_t *functionAt(const BmVmModule *m, uint16_t f)
 {
   return m->pFunctions + (uint32_t)f * BM_VM_FUNCTION_SIZE;
@@ -397,7 +403,9 @@ static const BmVmNativeRt s_nativeRt = { vmDiv, vmMod, vmFdiv, nativeFail };
 
 uint32_t bm_native_calls;
 
-static uint16_t interpret(const BmVmModule *m, const BmVmHost *h, BmVmInstance *inst, uint16_t function, uint16_t pc);
+// (Not inlined into run(): its many registers would be saved and restored for every call of
+// native code too.)
+static __attribute__((noinline)) uint16_t interpret(const BmVmModule *m, const BmVmHost *h, BmVmInstance *inst, uint16_t function, uint16_t pc);
 
 // The parameter of the event being started (press, release). Not a parameter of interpret():
 // that would cost the interpreter's loop a register.
@@ -469,7 +477,9 @@ BM_IWRAM_CODE static uint16_t interpret(const BmVmModule *m, const BmVmHost *h, 
     case BM_OP_GETF: r[a] = inst->fields[w1]; pc += 2; break;
     case BM_OP_SETF:
       inst->fields[w1] = r[a];
-      if (h->fieldChanged) h->fieldChanged(h->pContext, inst, w1);
+      // (Only a field with a storage flag: vm.h. Native code knows which when it is made.)
+      if (h->fieldChanged && (fieldFlags(m, inst->classIndex, w1) & (BM_SCRIPT_FIELD_SAVE | BM_SCRIPT_FIELD_LINK | BM_SCRIPT_FIELD_TRANSIENT)))
+        h->fieldChanged(h->pContext, inst, w1);
       pc += 2;
       break;
     case BM_OP_GETV: r[a] = h->getVar(h->pContext, inst, w1); pc += 2; break;

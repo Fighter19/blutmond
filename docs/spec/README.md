@@ -10,6 +10,7 @@ protocols and language. The reasons behind them, the research and the roadmap ar
 | [project-format.md](project-format.md) | the project file: rooms, asset folders, editor operations on them |
 | [runtime-core.md](runtime-core.md) | what the runtime does each frame, exactly: fixed point, collision, the player's body, doors, camera, video memory, scripted objects, sprites |
 | [gba-backend.md](gba-backend.md) | the hardware interface and its GBA implementation: memory, start code, interrupts, video, sound, serial port, the video snapshot |
+| [snes-backend.md](snes-backend.md) | the SNES back end, a first one: how the video API is mapped to the SNES, what is missing |
 | [room-format.md](room-format.md) | rooms: layers, collision cells, materials, physics, objects, engine classes, Tiled mapping |
 | [sprite-format.md](sprite-format.md) | sprites: sheet, frames, anchors, hitboxes, animations; the cooked `SPRT` chunk |
 | [sound-format.md](sound-format.md) | songs and sound effects: instruments, notes, the mixer and sequencer, the cooked `SONG` chunk |

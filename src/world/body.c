@@ -54,6 +54,10 @@ static bm_fix approach(bm_fix v, bm_fix target, bm_fix step)
 
 static int32_t floorDiv(int32_t v, int32_t d)
 {
+  // The cell sizes there are. A shift rounds down for negative values too, and none of the
+  // processors this runs on has a division instruction.
+  if (d == 16) return v >> 4;
+  if (d == 8) return v >> 3;
   return v >= 0 ? v / d : -((-v + d - 1) / d);
 }
 
@@ -121,9 +125,9 @@ uint32_t bmBodyStep(BmBody *b, const BmBodyParams *p, const BmCollision *c, cons
 
   // Surroundings
   int32_t centerY = feet - s * p->height / 2;
-  b->inWater = bmCollisionMaterial(c, px, centerY) == BM_MATERIAL_WATER;
-  bool onLadder = !b->flipped && (bmCollisionMaterial(c, px, centerY) == BM_MATERIAL_LADDER ||
-                                  bmCollisionMaterial(c, px, feet - 1) == BM_MATERIAL_LADDER);
+  uint8_t mCenter = bmCollisionMaterial(c, px, centerY);
+  b->inWater = mCenter == BM_MATERIAL_WATER;
+  bool onLadder = !b->flipped && (mCenter == BM_MATERIAL_LADDER || bmCollisionMaterial(c, px, feet - 1) == BM_MATERIAL_LADDER);
   bool ladderBelow = !b->flipped && bmCollisionMaterial(c, px, feet + 1) == BM_MATERIAL_LADDER;
   if (b->flipped) b->climbing = false;
 

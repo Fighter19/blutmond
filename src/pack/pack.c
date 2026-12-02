@@ -17,6 +17,28 @@ static const uint32_t s_crcNibble[16] = {
   0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C,
 };
 
+#ifdef BM_PLATFORM_SNES
+// On the SNES a byte at a time, with a table of 256 made from the nibbles' once: a shift by 8
+// is a byte moved there, a shift by 4 four shifts of 32 bits (hashing the save game's schema
+// took half a second).
+static uint32_t s_crcByte[256];
+
+uint32_t bmCrc32(uint32_t crc, const void *pData, size_t size)
+{
+  if (s_crcByte[1] == 0)
+    for (uint16_t b = 0; b < 256; b++)
+    {
+      uint32_t c = b;
+      c = (c >> 4) ^ s_crcNibble[c & 15];
+      c = (c >> 4) ^ s_crcNibble[c & 15];
+      s_crcByte[b] = c;
+    }
+  const uint8_t *p = (const uint8_t *)pData;
+  crc = ~crc;
+  for (size_t i = 0; i < size; i++) crc = (crc >> 8) ^ s_crcByte[(uint8_t)(crc ^ p[i])];
+  return ~crc;
+}
+#else
 uint32_t bmCrc32(uint32_t crc, const void *pData, size_t size)
 {
   const uint8_t *p = (const uint8_t *)pData;
@@ -29,6 +51,7 @@ uint32_t bmCrc32(uint32_t crc, const void *pData, size_t size)
   }
   return ~crc;
 }
+#endif
 
 static void readHeader(const uint8_t *p, BmPackHeader *h)
 {
@@ -152,12 +175,26 @@ int32_t bmPackFindChunk(const BmPack *pPack, uint32_t id, uint32_t start)
   return -1;
 }
 
+// A pack's byte at `offset`. On the SNES pointer arithmetic stays in a bank and a pack spans
+// several (each chunk lies within one): in a HiROM the address is added as a number; in a
+// LoROM the pack starts at $8000 of a bank and goes on 32 KB a bank, at $8000 of each.
+static const uint8_t *byteAt(const uint8_t *p, uint32_t offset)
+{
+#if defined(BM_PLATFORM_SNES) && defined(BM_SNES_LOROM)
+  return (const uint8_t *)((uintptr_t)p + ((offset >> 15) << 16) + (offset & 0x7FFFu));
+#elif defined(BM_PLATFORM_SNES)
+  return (const uint8_t *)((uintptr_t)p + offset);
+#else
+  return p + offset;
+#endif
+}
+
 // Where an entry's bytes lie: in the pack, in its base, nowhere (absent).
 static const uint8_t *storedAt(const BmPack *pPack, const BmChunkEntry *e)
 {
   if (e->flags & BM_PACK_ENTRY_ABSENT) return NULL;
-  if (e->flags & BM_PACK_ENTRY_IN_BASE) return pPack->pBase != NULL ? pPack->pBase + e->offset : NULL;
-  return pPack->pData + e->offset;
+  if (e->flags & BM_PACK_ENTRY_IN_BASE) return pPack->pBase != NULL ? byteAt(pPack->pBase, e->offset) : NULL;
+  return byteAt(pPack->pData, e->offset);
 }
 
 const uint8_t *bmPackChunkStored(const BmPack *pPack, uint32_t index, uint32_t *pSize)
@@ -430,9 +467,15 @@ uint8_t *bmPackWriterFinish(const BmPackWriter *pWriter, uint32_t *pSize)
   uint32_t dataOffset = tocOffset + pWriter->chunkCount * BM_PACK_CHUNK_ENTRY_SIZE;
   uint32_t total = dataOffset;
   bool update = false;
+  uint32_t bank = pWriter->bankSize;
   for (uint32_t i = 0; i < pWriter->chunkCount; i++)
   {
-    if (pWriter->pChunks[i].entry.flags == 0) total += (pWriter->pChunks[i].entry.size + 3u) & ~3u;
+    uint32_t size = pWriter->pChunks[i].entry.size;
+    if (pWriter->pChunks[i].entry.flags == 0)
+    {
+      if (bank != 0 && size != 0 && size <= bank && total / bank != (total + size - 1) / bank) total = (total / bank + 1) * bank;
+      total += (size + 3u) & ~3u;
+    }
     update |= (pWriter->pChunks[i].entry.flags & BM_PACK_ENTRY_IN_BASE) != 0;
   }
 
@@ -441,6 +484,8 @@ uint8_t *bmPackWriterFinish(const BmPackWriter *pWriter, uint32_t *pSize)
   for (uint32_t i = 0; i < pWriter->chunkCount; i++)
   {
     const BmPackWriterChunk *c = &pWriter->pChunks[i];
+    uint32_t size = c->entry.size;
+    if (c->entry.flags == 0 && bank != 0 && size != 0 && size <= bank && offset / bank != (offset + size - 1) / bank) offset = (offset / bank + 1) * bank;
     uint8_t *e = p + tocOffset + i * BM_PACK_CHUNK_ENTRY_SIZE;
     bool absent = (c->entry.flags & BM_PACK_ENTRY_ABSENT) != 0, inBase = (c->entry.flags & BM_PACK_ENTRY_IN_BASE) != 0;
     put32(e + 0, c->entry.id);

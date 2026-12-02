@@ -64,9 +64,12 @@ struct Light
   // `light_curve = perceived` even steps of how bright a surface looks (the square root of
   // ambient + light), so they are finer in the dark, where a step shows most.
   std::vector<float> levelLight;
+  bool perceived = false;       // Palette: levelLight follows the eye (room property `light_curve`)
   /// The level for light `tv` at room pixel (x, y): the nearest, or with `dither` the one below
   /// or above by an ordered 4x4 dither; `pValue` its light.
   int levelFor(float tv, int x, int y, float *pValue) const;
+  /// Palette: `count` levels instead (2 to 16), spaced by the same curve.
+  void setLevels(int count);
   // Mode `layer`: what the light layer's 15 values stand for (room property `light_index`):
   // shared (default) a pixel's light for one of a few light directions, scaled per bank;
   // fitted its own light, levels fitted per bank; normals one of 15 directions.

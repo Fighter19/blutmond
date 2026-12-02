@@ -131,7 +131,7 @@ BmResult bmUiInit(BmUi *ui, const BmPack *pPack, const char *fontName)
   memset(empty, 0, sizeof(empty));
   for (int y = BM_UI_ROWS; y < 32; y++) bmMapLoad(BM_UI_SCREEN_BLOCK, (uint16_t)(y * 32), empty, 32);
   ui->ready = true;
-  ui->dirtyRows = (1u << BM_UI_ROWS) - 1;
+  ui->dirtyRows = ((uint32_t)1 << BM_UI_ROWS) - 1;
   ui->boxesStale = true;
   bmVideoShowBg(BM_UI_BG, false);
   return BM_SUCCESS;
@@ -263,8 +263,8 @@ static uint8_t glyphTileFor(BmUi *ui, uint32_t code, bool onFill)
   }
   bmTilesLoadBg(BM_UI_CHAR_BLOCK, (uint16_t)(BM_UI_GLYPH_FIRST + freeSlot), tile, TILE_BYTES);
   ui->glyphCode[freeSlot] = (uint16_t)code;
-  if (onFill) ui->glyphOnFill[freeSlot / 32] |= 1u << (freeSlot % 32);
-  else ui->glyphOnFill[freeSlot / 32] &= ~(1u << (freeSlot % 32));
+  if (onFill) ui->glyphOnFill[freeSlot / 32] |= (uint32_t)1 << (freeSlot % 32);
+  else ui->glyphOnFill[freeSlot / 32] &= ~((uint32_t)1 << (freeSlot % 32));
   *hint = (uint8_t)(freeSlot + 1);
   return (uint8_t)(BM_UI_GLYPH_FIRST + freeSlot);
 }
@@ -275,7 +275,7 @@ static void setCell(BmUi *ui, int x, int y, uint8_t tile)
 {
   if (x < 0 || x >= 32 || y < 0 || y >= BM_UI_ROWS || ui->map[y * 32 + x] == tile) return;
   ui->map[y * 32 + x] = tile;
-  ui->dirtyRows |= 1u << y;
+  ui->dirtyRows |= (uint32_t)1 << y;
   ui->boxesStale = true;
 }
 
@@ -450,11 +450,14 @@ void bmUiNumber(BmUi *ui, int col, int row, int32_t value, uint8_t digits)
   int len = 0;
   uint32_t v = value < 0 ? (uint32_t)0 - (uint32_t)value : (uint32_t)value;
   char reversed[11];
+  // (In 16 bits while it fits: a quicker division on the SNES.)
+  for (; v > 0xFFFFu; v /= 10) reversed[len++] = (char)('0' + v % 10);
+  uint16_t w = (uint16_t)v;
   do
   {
-    reversed[len++] = (char)('0' + v % 10);
-    v /= 10;
-  } while (v != 0);
+    reversed[len++] = (char)('0' + w % 10u);
+    w = (uint16_t)(w / 10u);
+  } while (w != 0);
   int need = len + (value < 0);
   int at = 0;
   if (need > digits || digits > 11)
@@ -625,7 +628,7 @@ void bmUiPresent(BmUi *ui)
   bmVideoShowBg(BM_UI_BG, ui->shown);
   for (int y = 0; ui->dirtyRows != 0 && y < BM_UI_ROWS; y++)
   {
-    if (!(ui->dirtyRows & (1u << y))) continue;
+    if (!(ui->dirtyRows & ((uint32_t)1 << y))) continue;
     uint16_t row[32];
     for (int x = 0; x < 32; x++) row[x] = (uint16_t)(ui->map[y * 32 + x] | (ui->map[y * 32 + x] ? BM_UI_PALETTE_BANK << 12 : 0));
     bmMapLoad(BM_UI_SCREEN_BLOCK, (uint16_t)(y * 32), row, 32);
@@ -654,7 +657,7 @@ void bmUiRestore(BmUi *ui)
     }
     bmTilesLoadBg(BM_UI_CHAR_BLOCK, (uint16_t)(BM_UI_GLYPH_FIRST + s), tile, TILE_BYTES);
   }
-  ui->dirtyRows = (1u << BM_UI_ROWS) - 1;
+  ui->dirtyRows = ((uint32_t)1 << BM_UI_ROWS) - 1;
   ui->boxesStale = true;
 }
 

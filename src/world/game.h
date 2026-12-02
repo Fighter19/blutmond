@@ -30,8 +30,19 @@
 
 #define BM_GAME_MAX_OBJECTS 64
 #define BM_GAME_MAX_SHEETS 22   // sprites open at once (their data; a pack has any number: bmGameSheetFind; in sprite memory: bmGameSheetBank)
-#define BM_GAME_BANKS 13        // sprite palette banks given out (13: hit flash, 14-15: built in)
-#define BM_GAME_OBJ_TILES 1024  // sprite memory, in tiles
+#ifdef BM_PLATFORM_SNES
+// The SNES has 8 sprite palettes: the game's banks get 6, the hit flash (13) and the built-in
+// ones (14-15) 2 (hal_snes.c, bm_snes_obj_palette); and 512 tiles of sprite memory.
+#  define BM_GAME_BANKS 6
+#  define BM_GAME_OBJ_TILES 512
+// The player's sheets are streamed (bmSpriteSheetStream): a figure's frames all together can
+// fill the 512 tiles.
+#  define BM_GAME_STREAM_PLAYER 1
+#else
+#  define BM_GAME_BANKS 13        // sprite palette banks given out (13: hit flash, 14-15: built in)
+#  define BM_GAME_OBJ_TILES 1024  // sprite memory, in tiles
+#  define BM_GAME_STREAM_PLAYER 0
+#endif
 #define BM_GAME_NO_TILES 0xFFFF
 #define BM_GAME_MAX_OAM 48
 #define BM_GAME_MAX_OVERRIDES (BM_ROOM_MAX_HOLES + BM_PUZZLE_GATES)
@@ -84,6 +95,7 @@ typedef struct BmObjectView
   uint16_t propertyCount;
   const uint8_t *pProperties;  // pairs of u16 string ids
   uint8_t kind;                // BmObjectKind
+  uint16_t nameId;             // name's string id (0xFFFF: none; a script's name value)
 } BmObjectView;
 
 typedef struct BmGame
@@ -97,7 +109,14 @@ typedef struct BmGame
   BmBodyParams playerParams;
   int32_t zoneX0, zoneY0, zoneX1, zoneY1;  // camera zone the player is in
   uint32_t frame;
+  // Set by the caller: this frame is not shown (a slow device catching up, apps/game_snes),
+  // so its sprites, effects, light and reflections are not worked out; the camera and the HUD
+  // are, and the next frame shown draws everything.
+  bool presentSkip;
   uint16_t keysPrevious;
+  // This frame's keys and the last frame's as the scripts see them (a command's button taken
+  // out): press() and release() to objects and the room's attachments.
+  uint16_t keysNow, keysBefore;
   uint16_t hurtTimer;
   uint16_t lockTimer;              // frames the player cannot walk or jump (owner_lock)
   bool sceneLock;                  // the lock is a scene's (the room's attachment, player_lock): the player is not struck meanwhile, and it ends with the room
@@ -468,6 +487,8 @@ bool bmGameStoryFrameStart(BmGame *pGame);
 /// `current`: who calls, actors.h). Left out of the multiboot images (src/hal/gba/story_off.c:
 /// nothing, flags off).
 int32_t bmGameStoryCall(BmGame *pGame, uint8_t current, uint32_t api, const int32_t *pArgs);
+/// Whether story flag `name` (a pack string) is set (the script call flag()).
+bool bmGameStoryFlag(const BmGame *pGame, uint16_t name);
 /// The snow falling (set_snow) from OAM entry `firstOam`, at most `maxOam`, and before it on a
 /// rink what is in front of the skater (skate.h); how many it used (story.c; nothing in the
 /// multiboot images).

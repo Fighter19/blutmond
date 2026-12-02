@@ -26,10 +26,14 @@ struct Profile
   std::string name;
   uint32_t fourcc = 0;
   int bgPaletteBanks = 15;     // banks of 16 colours for 4 bpp backgrounds (on the GBA the 16th is the UI's)
+  int firstBgBank = 0;
+  bool shareSpritePalettes = false;   // sprites that need little of a palette share one (few sprite palettes)         // the first of them (on the SNES the first is the UI's)
   int maxTiles = 1024;         // tile numbers a map entry can address
   int maxLayers4bpp = 4;       // backgrounds with 16-colour tiles
   TileFormat tileFormat = TileFormat::GbaLinear4bpp;
   MapFormat mapFormat = MapFormat::Gba;
+  bool compressLevels = true;  // maps and collision LZ77-compressed (where they fit the runtime's buffer)
+  uint32_t bankSize = 0;       // not 0: no chunk crosses a multiple of it (the SNES's ROM banks: 32 KB in a LoROM)
 };
 
 /// "gba", "snes" or "host" (the GBA's limits, for the PC and the browser).

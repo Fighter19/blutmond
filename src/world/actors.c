@@ -3,6 +3,7 @@
  * Copyright (C) 2025 Blutmond contributors
  */
 #include "actors.h"
+#include "selftest.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -151,7 +152,7 @@ static int8_t openClassSlow(const BmActors *ca, uint16_t cls, uint16_t *pInModul
   for (uint8_t s = 0; s < BM_ACTORS_OPEN && place < 0; s++)
     if (a->openChunk[s] < 0) place = (int8_t)s;
   uint32_t tried = 0;
-  while (place < 0 && tried != (1u << BM_ACTORS_OPEN) - 1)
+  while (place < 0 && tried != ((uint32_t)1 << BM_ACTORS_OPEN) - 1)
   {
     int8_t oldest = -1;
     for (uint8_t s = 0; s < BM_ACTORS_OPEN; s++)
@@ -253,19 +254,30 @@ const BmVmModule *bmActorsModule(const BmActors *a, uint8_t i, uint16_t *pClassI
 // a name.
 static const BmObjectView *objectOf(const BmGame *g, uint8_t i)
 {
-  static const BmObjectView s_none = { "", "", 0xFFFF, 0, 0, 0, 0, 0, NULL, BM_OBJECT_OTHER };
+  static const BmObjectView s_none = { "", "", 0xFFFF, 0, 0, 0, 0, 0, NULL, BM_OBJECT_OTHER, 0xFFFF };
   uint8_t o = g->actors.object[i];
   return o < g->objectCount ? &g->objects[o] : &s_none;
 }
 
+// The fields an actor's class has (the rest of its BM_SCRIPT_MAX_FIELDS are not used): what is
+// copied in and out of an instance, every frame for every actor.
+static uint8_t fieldsOf(const BmActors *a, uint8_t i)
+{
+  const BmVmModule *m = moduleOf(a, i);
+  uint8_t n = m != NULL ? bmVmClassFieldCount(m, a->actorRef[i].in) : BM_SCRIPT_MAX_FIELDS;
+  return n < BM_SCRIPT_MAX_FIELDS ? n : BM_SCRIPT_MAX_FIELDS;
+}
+
 static void loadInstance(const BmActors *a, uint8_t i, BmVmInstance *inst)
 {
+  uint8_t n = fieldsOf(a, i);
   inst->classIndex = a->actorRef[i].in;   // (moduleOf asked first: it is up to date)
   inst->state = a->state[i];
   inst->wait = a->wait[i];
   inst->pc = a->pc[i];
   inst->timer = a->timer[i];
-  memcpy(inst->fields, &a->fields[i * BM_SCRIPT_MAX_FIELDS], sizeof(inst->fields));
+  // (Code reads only its class's fields: the verifier, bmVmModuleVerifySome, sees to it.)
+  memcpy(inst->fields, &a->fields[i * BM_SCRIPT_MAX_FIELDS], n * sizeof(int32_t));
 }
 
 static void storeInstance(BmActors *a, uint8_t i, const BmVmInstance *inst)
@@ -274,7 +286,7 @@ static void storeInstance(BmActors *a, uint8_t i, const BmVmInstance *inst)
   a->wait[i] = inst->wait;
   a->pc[i] = inst->pc;
   a->timer[i] = inst->timer;
-  memcpy(&a->fields[i * BM_SCRIPT_MAX_FIELDS], inst->fields, sizeof(inst->fields));
+  memcpy(&a->fields[i * BM_SCRIPT_MAX_FIELDS], inst->fields, fieldsOf(a, i) * sizeof(int32_t));
 }
 
 static uint32_t hashName(const char *s)
@@ -375,7 +387,165 @@ static void resetMotion(BmActors *a, uint8_t i);
 // The angle the next object made starts with (spawn_at_point); 0: as its maker faces.
 static uint8_t s_spawnAngle;
 
+// The scripts' drawing on the UI layer (hostCall).
+static void uiCall(BmGame *g, uint32_t api, const int32_t *args)
+{
+  switch (api)
+  {
+  case BM_SCRIPT_API_ui_frame:
+    bmUiFrame(&g->ui, args[0], args[1], args[2], args[3]);
+    break;
+  case BM_SCRIPT_API_ui_label:
+    bmUiLabel(&g->ui, args[0], args[1], bmText(g->pPack, g->language, (uint16_t)args[2]));
+    break;
+  case BM_SCRIPT_API_ui_number:
+    bmUiNumber(&g->ui, args[0], args[1], args[2], (uint8_t)(args[3] < 1 ? 1 : args[3] > 11 ? 11 : args[3]));
+    break;
+  case BM_SCRIPT_API_ui_text:
+    bmUiText(&g->ui, args[0], args[1], args[2], BM_UI_ROWS - args[1], (uint16_t)args[3], NULL, 0);
+    break;
+  case BM_SCRIPT_API_ui_gauge:
+    bmUiGauge(&g->ui, args[0], args[1], args[2], args[3], 100);
+    break;
+  case BM_SCRIPT_API_ui_clear:
+    bmUiClearRect(&g->ui, args[0], args[1], args[2], args[3]);
+    break;
+  case BM_SCRIPT_API_ui_map:
+    bmMapDraw(g, args[0], args[1], args[2], args[3]);
+    break;
+  default:
+    break;
+  }
+}
+
+// Sheet `s`'s animation named by string `name`, or -1. Scripts play their animations by name,
+// many every frame (the same again: nothing happens); names are compared letter by letter, so
+// the last ones found are kept, for the pack they were found in.
+static int32_t animNamed(const BmGame *g, const BmSpriteSheet *s, uint16_t name)
+{
+  static struct { const uint8_t *pAnims; uint16_t name; int16_t anim; } s_found[16];
+  static const uint8_t *s_pack;
+  static uint32_t s_crc;
+  if (s_pack != g->pPack->pData || s_crc != g->pPack->header.crc32)
+  {
+    memset(s_found, 0, sizeof(s_found));
+    s_pack = g->pPack->pData;
+    s_crc = g->pPack->header.crc32;
+  }
+  uint8_t k = (uint8_t)((name ^ (uint16_t)(uintptr_t)s->pAnims ^ ((uint16_t)(uintptr_t)s->pAnims >> 4)) & 15);
+  if (s_found[k].pAnims == s->pAnims && s->pAnims != NULL && s_found[k].name == name) return s_found[k].anim;
+  int32_t anim = bmSpriteSheetAnim(s, g->pPack, bmPackString(g->pPack, name));
+  s_found[k].pAnims = s->pAnims;
+  s_found[k].name = name;
+  s_found[k].anim = (int16_t)anim;
+  return anim;
+}
+
+// The hash (FNV-1a) of pack string `name`, as hashName: the key of an item or record of that
+// name (a flag's with "FLAG" mixed in, story.c). Scripts ask by name every frame (has_item,
+// flag): the last names are kept, for the pack.
+uint32_t bmActorsNameHash(const BmGame *g, uint16_t name)
+{
+  static uint16_t s_name[32];
+  static uint32_t s_hash[32];
+  static const uint8_t *s_pack;
+  static uint32_t s_crc;
+  if (s_pack != g->pPack->pData || s_crc != g->pPack->header.crc32)
+  {
+    s_pack = g->pPack->pData;
+    s_crc = g->pPack->header.crc32;
+    memset(s_name, 0xFF, sizeof(s_name));
+  }
+  // (A name in one of two places: names whose ids share their low bits do not push each other
+  // out every frame.)
+  uint8_t k = (uint8_t)((name ^ (name >> 5)) & 31);
+  if (name != 0xFFFF && s_name[k] == name) return s_hash[k];
+  if (name != 0xFFFF && s_name[k ^ 1] == name) return s_hash[k ^ 1];
+  if (s_name[k] != 0xFFFF && s_name[k ^ 1] == 0xFFFF) k ^= 1;
+  uint32_t h = hashName(bmPackString(g->pPack, name));
+  s_name[k] = name;
+  s_hash[k] = h;
+  return h;
+}
+
+// Whether the button named by pack string `name` is held (held()): Up, Down, Left, Right, Fwd,
+// Back (the way the player faces) and the buttons of attachments. The keys of the last names
+// asked for are kept (names compared letter by letter).
+#define HELD_FWD 0xFFFE
+#define HELD_BACK 0xFFFD
+static bool held(const BmGame *g, uint16_t name)
+{
+  static uint16_t s_name[8], s_key[8];
+  static const uint8_t *s_pack;
+  static uint32_t s_crc;
+  if (s_pack != g->pPack->pData || s_crc != g->pPack->header.crc32)
+  {
+    s_pack = g->pPack->pData;
+    s_crc = g->pPack->header.crc32;
+    memset(s_name, 0xFF, sizeof(s_name));
+  }
+  uint8_t k = (uint8_t)(name & 7);
+  uint16_t key;
+  if (name != 0xFFFF && s_name[k] == name) key = s_key[k];
+  else
+  {
+    const char *n = bmPackString(g->pPack, name);
+    key = 0;
+    if (n == NULL) return false;
+    if (strcmp(n, "Up") == 0) key = BM_KEY_UP;
+    else if (strcmp(n, "Down") == 0) key = BM_KEY_DOWN;
+    else if (strcmp(n, "Left") == 0) key = BM_KEY_LEFT;
+    else if (strcmp(n, "Right") == 0) key = BM_KEY_RIGHT;
+    else if (strcmp(n, "Fwd") == 0) key = HELD_FWD;
+    else if (strcmp(n, "Back") == 0) key = HELD_BACK;
+#define X(button, bit) else if (strcmp(n, #button) == 0) key = bit;
+    BM_ATTACH_BUTTONS(X)
+#undef X
+    s_name[k] = name;
+    s_key[k] = key;
+  }
+  if (key == HELD_FWD) key = g->player.facing < 0 ? BM_KEY_LEFT : BM_KEY_RIGHT;
+  else if (key == HELD_BACK) key = g->player.facing < 0 ? BM_KEY_RIGHT : BM_KEY_LEFT;
+  return (g->keysPrevious & key) != 0;
+}
+
+static bool hostCallMore(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result);
+
+// The calls scripts make most, every frame, answered here; the others by hostCallMore. (A
+// small function: its entry and return cost little, where the large one keeps most of the
+// compiler's registers.)
 static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result)
+{
+  BmGame *g = pContext;
+  switch (api)
+  {
+  case BM_SCRIPT_API_flag:
+    *result = bmGameStoryFlag(g, (uint16_t)args[0]);
+    return false;
+  case BM_SCRIPT_API_held:
+    *result = held(g, (uint16_t)args[0]);
+    return false;
+  case BM_SCRIPT_API_has_item:
+    *result = bmInventoryCount(&g->inventory, bmActorsNameHash(g, (uint16_t)args[0])) != 0;
+    return false;
+  case BM_SCRIPT_API_player_x:
+    *result = g->player.x;
+    return false;
+  case BM_SCRIPT_API_player_y:
+    *result = g->player.y;
+    return false;
+  case BM_SCRIPT_API_on_ground:
+    *result = g->player.onGround;
+    return false;
+  case BM_SCRIPT_API_dialogue_done:
+    *result = g->dialogue == 0;
+    return false;
+  default:
+    return hostCallMore(pContext, inst, api, args, result);
+  }
+}
+
+static __attribute__((noinline)) bool hostCallMore(void *pContext, BmVmInstance *inst, uint16_t api, const int32_t *args, int32_t *result)
 {
   BmGame *g = pContext;
   BmActors *a = &g->actors;
@@ -407,7 +577,7 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     if (a->sheet[i] >= 0)
     {
       const BmSpriteSheet *s = &g->sheets[a->sheet[i]];
-      int32_t anim = bmSpriteSheetAnim(s, g->pPack, bmPackString(g->pPack, (uint16_t)args[0]));
+      int32_t anim = animNamed(g, s, (uint16_t)args[0]);
       if (anim >= 0)
       {
         BmAnimState st = animOf(a, i);
@@ -494,7 +664,7 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
   case BM_SCRIPT_API_has_item:
   {
     // An item named #Key is the record Key's key: the same hash.
-    uint32_t h = hashName(bmPackString(g->pPack, (uint16_t)args[0]));
+    uint32_t h = bmActorsNameHash(g, (uint16_t)args[0]);
     bool has = bmInventoryCount(&g->inventory, h) != 0;
     if (api == BM_SCRIPT_API_has_item) *result = has;
     else if (!has && bmInventoryGive(&g->inventory, h, 1) > 0)
@@ -616,25 +786,23 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     else bmGamePlayPlayerAnim(g, (uint16_t)args[0]);
     break;
   case BM_SCRIPT_API_ui_frame:
-    bmUiFrame(&g->ui, args[0], args[1], args[2], args[3]);
-    break;
   case BM_SCRIPT_API_ui_label:
-    bmUiLabel(&g->ui, args[0], args[1], bmText(g->pPack, g->language, (uint16_t)args[2]));
-    break;
   case BM_SCRIPT_API_ui_number:
-    bmUiNumber(&g->ui, args[0], args[1], args[2], (uint8_t)(args[3] < 1 ? 1 : args[3] > 11 ? 11 : args[3]));
-    break;
   case BM_SCRIPT_API_ui_text:
-    bmUiText(&g->ui, args[0], args[1], args[2], BM_UI_ROWS - args[1], (uint16_t)args[3], NULL, 0);
-    break;
   case BM_SCRIPT_API_ui_gauge:
-    bmUiGauge(&g->ui, args[0], args[1], args[2], args[3], 100);
+  case BM_SCRIPT_API_ui_clear:
+  case BM_SCRIPT_API_ui_map:
+    // A screen that opened another in this run draws no more (screens.h, runTop).
+    if (i == BM_ACTORS_SCREEN && g->screens.count > g->screens.runTop) break;
+    uiCall(g, api, args);
+    break;
+  case BM_SCRIPT_API_self_test:
+    // The engine's self test (selftest.h), its lines on the UI layer from (col, row).
+    if (i == BM_ACTORS_SCREEN && g->screens.count > g->screens.runTop) break;
+    *result = bmSelfTest(&g->ui, args[0], args[1]);
     break;
   case BM_SCRIPT_API_ui_cleared:
     *result = g->hudDirty;
-    break;
-  case BM_SCRIPT_API_ui_clear:
-    bmUiClearRect(&g->ui, args[0], args[1], args[2], args[3]);
     break;
   case BM_SCRIPT_API_hit_option:
   case BM_SCRIPT_API_hit_knock:
@@ -676,9 +844,6 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     if (i != BM_ACTORS_OWNER && i != BM_ACTORS_ROOM) break;
     g->player.vx = args[0];
     g->player.vy = args[1];
-    break;
-  case BM_SCRIPT_API_ui_map:
-    bmMapDraw(g, args[0], args[1], args[2], args[3]);
     break;
   case BM_SCRIPT_API_map_percent:
     *result = bmMapPercent(g);
@@ -840,22 +1005,8 @@ static bool hostCall(void *pContext, BmVmInstance *inst, uint16_t api, const int
     break;
   }
   case BM_SCRIPT_API_held:
-  {
-    const char *n = bmPackString(g->pPack, (uint16_t)args[0]);
-    uint16_t keys = g->keysPrevious, key = 0;
-    if (n == NULL) break;
-    if (strcmp(n, "Up") == 0) key = BM_KEY_UP;
-    else if (strcmp(n, "Down") == 0) key = BM_KEY_DOWN;
-    else if (strcmp(n, "Left") == 0) key = BM_KEY_LEFT;
-    else if (strcmp(n, "Right") == 0) key = BM_KEY_RIGHT;
-    else if (strcmp(n, "Fwd") == 0) key = g->player.facing < 0 ? BM_KEY_LEFT : BM_KEY_RIGHT;
-    else if (strcmp(n, "Back") == 0) key = g->player.facing < 0 ? BM_KEY_RIGHT : BM_KEY_LEFT;
-#define X(name, k) else if (strcmp(n, #name) == 0) key = k;
-    BM_ATTACH_BUTTONS(X)
-#undef X
-    *result = (keys & key) != 0;
+    *result = held(g, (uint16_t)args[0]);
     break;
-  }
   case BM_SCRIPT_API_on_ground:
     *result = g->player.onGround;
     break;
@@ -1242,9 +1393,13 @@ static void hostError(void *pContext, BmVmInstance *inst, const char *pWhat, uin
 #endif
 }
 
-static BmVmHost hostOf(BmGame *g)
+static const BmVmHost *hostOf(BmGame *g)
 {
-  return (BmVmHost){ g, hostCall, hostGetVar, hostSetVar, hostFieldChanged, hostWaitOver, hostError };
+  // (Made once: on the SNES, building the seven pointers for every call into a script cost
+  // more than some of the calls.)
+  static BmVmHost s_host = { NULL, hostCall, hostGetVar, hostSetVar, hostFieldChanged, hostWaitOver, hostError };
+  s_host.pContext = g;
+  return &s_host;
 }
 
 // --- Rooms ----------------------------------------------------------------------------------
@@ -1305,11 +1460,10 @@ static void applyProperties(BmGame *g, uint8_t i, BmVmInstance *inst)
     uint8_t type, flags;
     bmVmClassField(m, inst->classIndex, f, &nameId, &type, &flags, NULL);
     if (!(flags & BM_SCRIPT_FIELD_EDITABLE)) continue;
-    const char *name = bmPackString(g->pPack, nameId);
-    for (uint16_t p = 0; name != NULL && p < o->propertyCount; p++)
+    // (The pack's strings are each in its table once: the same name is the same id.)
+    for (uint16_t p = 0; p < o->propertyCount; p++)
     {
-      const char *key = bmPackString(g->pPack, bmRead16(o->pProperties + p * 4));
-      if (key == NULL || strcmp(key, name) != 0) continue;
+      if (bmRead16(o->pProperties + p * 4) != nameId) continue;
       uint16_t valueId = bmRead16(o->pProperties + p * 4 + 2);
       const char *value = bmPackString(g->pPack, valueId);
       if (value == NULL) break;
@@ -1332,6 +1486,22 @@ static void loadNative(BmGame *g)
   s_native = NULL;
   for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++)
     if (a->openChunk[m] >= 0) bmVmModuleSetNative(&a->modules[m], NULL);
+#ifdef BM_NATIVE_STATIC
+  // The scripts compiled into the program itself (the SNES: its code runs from the ROM, there
+  // is nothing to load). Modules it has no code for (a pack other than the one it was made
+  // from) are interpreted.
+  {
+    extern const BmVmNativeImage bm_native_image;
+    s_native = &bm_native_image;
+    for (uint8_t m = 0; m < BM_ACTORS_OPEN; m++)
+    {
+      if (a->openChunk[m] < 0) continue;
+      const BmVmNativeModule *pNative = bmVmNativeFind(s_native, a->openHash[m]);
+      if (pNative != NULL && !bmVmModuleSetNative(&a->modules[m], pNative)) bm_script_errors++;
+    }
+    return;
+  }
+#endif
   int32_t chunk = bmPackFindChunk(g->pPack, BM_CHUNK_MODN, 0);
   if (chunk < 0) return;
   uint32_t size = 0, slotSize = 0;
@@ -1588,6 +1758,7 @@ static uint8_t startPalette(BmGame *g, uint8_t i)
 void bmActorsEnterRoom(BmGame *g, bool fresh)
 {
   BmActors *a = &g->actors;
+  a->ownedEpoch++;
   a->pendingDoor = 0;
   uint32_t hash = loadModules(g);
   // State made with other scripts does not fit these: start the objects anew - unless single
@@ -1612,8 +1783,9 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
     const BmObjectView *v = &g->objects[o];
     a->object[n] = (uint8_t)o;
     // The anchor: a point as it is, a rectangle at its bottom centre.
-    a->homeX[n] = BM_FIX(v->x + v->w / 2);
-    a->homeY[n] = BM_FIX(v->y + v->h);
+    // In 32 bits: with a 16-bit int (the SNES) the sum would be multiplied in 16.
+    a->homeX[n] = BM_FIX((int32_t)v->x + v->w / 2);
+    a->homeY[n] = BM_FIX((int32_t)v->y + v->h);
     uint16_t spriteId = bmVmClassSprite(classModule(a, cls, NULL), inModule(a, cls));
     const char *clsName = bmPackString(g->pPack, bmVmClassName(classModule(a, cls, NULL), inModule(a, cls)));
     a->sheet[n] = sheetNamed(g, spriteId != BM_VM_NONE ? bmPackString(g->pPack, spriteId) : clsName);
@@ -1655,7 +1827,7 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
   else a->count = total;
   if (!fresh && !perObject) return;
 
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   for (uint8_t i = 0; i < n; i++)
   {
     if (!fresh && keepObject(g, i)) continue;
@@ -1707,17 +1879,58 @@ void bmActorsEnterRoom(BmGame *g, bool fresh)
       if ((a->storeKey[k] & ~0xFFu) == (storeKey(g, i, 0) & ~0xFFu) && field < BM_SCRIPT_MAX_FIELDS) inst.fields[field] = a->storeValue[k];
     }
     a->current = i;
-    bmVmEvent(moduleOf(a, i), &host, &inst, BM_SCRIPT_EVENT_spawn);
+    bmVmEvent(moduleOf(a, i), host, &inst, BM_SCRIPT_EVENT_spawn);
     storeInstance(a, i, &inst);
   }
+}
+
+// Whether an object's class handles touch() and leave() (bits 0, 1): asked every frame, kept
+// per object for its module and class.
+static const BmVmModule *s_handlesModule[BM_ACTORS_MAX];
+static uint16_t s_handlesClass[BM_ACTORS_MAX];
+static uint8_t s_handles[BM_ACTORS_MAX];
+static uint8_t touchHandles(uint8_t i, const BmVmModule *m, uint16_t cls)
+{
+  if (s_handlesModule[i] != m || s_handlesClass[i] != cls)
+  {
+    s_handlesModule[i] = m;
+    s_handlesClass[i] = cls;
+    s_handles[i] = (uint8_t)((bmVmClassHandles(m, cls, BM_SCRIPT_EVENT_touch) ? 1 : 0) | (bmVmClassHandles(m, cls, BM_SCRIPT_EVENT_leave) ? 2 : 0));
+  }
+  return s_handles[i];
+}
+
+// press(button) and release(button) for the buttons in `changed` (this frame's against the
+// last's), to an object's instance.
+static void buttonEvents(BmGame *g, const BmVmModule *m, const BmVmHost *host, BmVmInstance *inst, uint16_t changed)
+{
+  static const uint16_t keys[] = {
+#define X(name, key) key,
+    BM_ATTACH_BUTTONS(X)
+#undef X
+  };
+  const BmAttachments *t = &g->attachments;
+  for (uint8_t b = 0; b < sizeof(keys) / sizeof(keys[0]); b++)
+    if ((changed & keys[b]) && t->buttonName[b] != BM_VM_NONE)
+      bmVmEventWith(m, host, inst, (g->keysNow & keys[b]) ? BM_SCRIPT_EVENT_press : BM_SCRIPT_EVENT_release, t->buttonName[b]);
 }
 
 void bmActorsFrame(BmGame *g)
 {
   BmActors *a = &g->actors;
   if (!a->hasModule) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   uint32_t started = bmHalCycles();
+  uint16_t changed = (uint16_t)(g->keysNow ^ g->keysBefore);
+  // (Modules opened again, another room's in the same places: touchHandles asks again.)
+  static uint32_t s_gen;
+  static const BmPack *s_pack;
+  if (s_gen != a->openGen || s_pack != g->pPack)
+  {
+    memset(s_handlesModule, 0, sizeof(s_handlesModule));
+    s_gen = a->openGen;
+    s_pack = g->pPack;
+  }
   for (uint8_t i = 0; i < a->count; i++)
   {
     if (a->gone[i]) continue;
@@ -1726,11 +1939,17 @@ void bmActorsFrame(BmGame *g)
     BmVmInstance inst;
     loadInstance(a, i, &inst);
     a->current = i;
-    bmVmEvent(m, &host, &inst, BM_SCRIPT_EVENT_tick);
-    bool touching = touchesPlayer(g, i);
-    if (touching && !a->touching[i]) bmVmEvent(m, &host, &inst, BM_SCRIPT_EVENT_touch);
+    // The buttons that went down or up (press, release), then tick().
+    if (changed != 0) buttonEvents(g, m, host, &inst, changed);
+    bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_tick);
+    // (The box against the player's only for a class that handles touch() or leave().)
+    uint8_t handles = touchHandles(i, m, inst.classIndex);
+    bool leave = (handles & 2) != 0;
+    bool touching = handles != 0 && touchesPlayer(g, i);
+    if (touching && !a->touching[i]) bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_touch);
+    else if (!touching && a->touching[i] && leave) bmVmEvent(m, host, &inst, BM_SCRIPT_EVENT_leave);
     a->touching[i] = touching;
-    bmVmStep(m, &host, &inst);
+    bmVmStep(m, host, &inst);
     storeInstance(a, i, &inst);
   }
   bm_script_cycles += bmHalCycles() - started;
@@ -1744,6 +1963,10 @@ void bmActorsFrame(BmGame *g)
     }
   }
 }
+
+// How far a frame's pieces reach from the anchor: at most an offset (-128 to 127) and a piece
+// (64 pixels); a figure scaled up (set_scale) with pieces that far out might show late.
+#define BM_ACTORS_DRAW_REACH (128 + 64)
 
 uint8_t bmActorsDraw(BmGame *g, uint8_t firstOam, uint8_t maxOam, bool front)
 {
@@ -1763,6 +1986,14 @@ uint8_t bmActorsDraw(BmGame *g, uint8_t firstOam, uint8_t maxOam, bool front)
       bmSpriteSet((uint8_t)(firstOam + used), &b);
       used++;
       continue;
+    }
+    // Far off the screen (farther than a frame's pieces reach from its anchor): not drawn, and
+    // no bank asked for (there are few: the SNES's).
+    {
+      int32_t sx = BM_FIX_INT(a->x[i]) - g->room.cameraX, sy = BM_FIX_INT(a->y[i]) - g->room.cameraY;
+      if (sx < -BM_ACTORS_DRAW_REACH || sx > BM_HAL_SCREEN_WIDTH + BM_ACTORS_DRAW_REACH || sy < -BM_ACTORS_DRAW_REACH ||
+          sy > BM_HAL_SCREEN_HEIGHT + BM_ACTORS_DRAW_REACH)
+        continue;
     }
     // Its palette's bank (given out the first time in the room); one that does not fit: not drawn.
     int8_t bank = bmGameSheetBank(g, a->sheet[i], a->palette[i]);
@@ -2004,12 +2235,12 @@ void bmActorsEvent(BmGame *g, uint8_t i, BmScriptEvent event, int32_t arg)
   if (!a->hasModule || i >= a->count || a->gone[i]) return;
   const BmVmModule *m = moduleOf(a, i);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
   loadInstance(a, i, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = i;
-  bmVmEventWith(m, &host, &inst, event, arg);
+  bmVmEventWith(m, host, &inst, event, arg);
   storeInstance(a, i, &inst);
   a->current = current;
   a->currentSlot = currentSlot;
@@ -2018,11 +2249,25 @@ void bmActorsEvent(BmGame *g, uint8_t i, BmScriptEvent event, int32_t arg)
 bool bmActorsOwnObject(const BmGame *g, uint16_t objectIndex)
 {
   const BmActors *a = &g->actors;
-  for (uint8_t i = 0; a->hasModule && i < a->count; i++)
+  if (!a->hasModule) return false;
+  if (objectIndex >= sizeof(a->owned) * 8)
   {
-    if (a->object[i] == objectIndex) return true;
+    for (uint8_t i = 0; i < a->count; i++)
+      if (a->object[i] == objectIndex) return true;
+    return false;
   }
-  return false;
+  // (The objects of the actors change as a room is entered and as actors are made, which adds
+  // to the count or takes a place of one made at run time: none of the room's.)
+  BmActors *w = (BmActors *)a;
+  if (a->ownedFor != a->ownedEpoch || a->ownedCount != a->count)
+  {
+    memset(w->owned, 0, sizeof(w->owned));
+    for (uint8_t i = 0; i < a->count; i++)
+      if (a->object[i] < sizeof(a->owned) * 8) w->owned[a->object[i] >> 3] |= (uint8_t)(1u << (a->object[i] & 7));
+    w->ownedFor = a->ownedEpoch;
+    w->ownedCount = a->count;
+  }
+  return (a->owned[objectIndex >> 3] >> (objectIndex & 7)) & 1;
 }
 
 // --- Attachments (attachments.h) ------------------------------------------------------------
@@ -2032,34 +2277,51 @@ static int16_t attachmentClass(const BmGame *g, uint32_t key)
   return key != 0 ? (int16_t)findClass(g, BM_SCRIPT_KIND_ATTACHMENT, NULL, key) : -1;
 }
 
-static uint16_t findString(const BmPack *pPack, const char *text)
+// The string ids of `count` texts (BM_VM_NONE: not in the pack), in one pass over the pack's
+// strings: a string is compared only with the texts of its first letter (with a pass per text
+// and every string compared, a SNES took a quarter of a second for the buttons' names).
+static void findStrings(const BmPack *pPack, const char *const *pTexts, uint8_t count, uint16_t *pIds)
 {
-  for (uint32_t id = 0; id < 0xFFFF; id++)
+  uint8_t left = count;
+  for (uint8_t k = 0; k < count; k++) pIds[k] = BM_VM_NONE;
+  for (uint32_t id = 0; id < 0xFFFF && left != 0; id++)
   {
     const char *s = bmPackString(pPack, (uint16_t)id);
     if (s == NULL) break;
-    if (strcmp(s, text) == 0) return (uint16_t)id;
+    for (uint8_t k = 0; k < count; k++)
+      if (pIds[k] == BM_VM_NONE && pTexts[k][0] == s[0] && strcmp(s, pTexts[k]) == 0)
+      {
+        pIds[k] = (uint16_t)id;
+        left--;
+      }
   }
-  return BM_VM_NONE;
 }
 
-static void loadSlot(const BmAttachments *t, uint8_t slot, uint16_t classInModule, BmVmInstance *inst)
+// (Only the fields the class has: code reads no others, bmVmModuleVerifySome sees to it.)
+static uint8_t slotFields(const BmVmModule *m, uint16_t classInModule)
+{
+  if (m == NULL) return BM_SCRIPT_MAX_FIELDS;   // (all of them: a new attachment)
+  uint8_t n = bmVmClassFieldCount(m, classInModule);
+  return n < BM_SCRIPT_MAX_FIELDS ? n : BM_SCRIPT_MAX_FIELDS;
+}
+
+static void loadSlot(const BmAttachments *t, uint8_t slot, const BmVmModule *m, uint16_t classInModule, BmVmInstance *inst)
 {
   inst->classIndex = classInModule;
   inst->state = t->state[slot];
   inst->wait = t->wait[slot];
   inst->pc = t->pc[slot];
   inst->timer = t->timer[slot];
-  memcpy(inst->fields, &t->fields[slot * BM_SCRIPT_MAX_FIELDS], sizeof(inst->fields));
+  memcpy(inst->fields, &t->fields[slot * BM_SCRIPT_MAX_FIELDS], slotFields(m, classInModule) * sizeof(int32_t));
 }
 
-static void storeSlot(BmAttachments *t, uint8_t slot, const BmVmInstance *inst)
+static void storeSlot(BmAttachments *t, uint8_t slot, const BmVmModule *m, const BmVmInstance *inst)
 {
   t->state[slot] = inst->state;
   t->wait[slot] = inst->wait;
   t->pc[slot] = inst->pc;
   t->timer[slot] = inst->timer;
-  memcpy(&t->fields[slot * BM_SCRIPT_MAX_FIELDS], inst->fields, sizeof(inst->fields));
+  memcpy(&t->fields[slot * BM_SCRIPT_MAX_FIELDS], inst->fields, slotFields(m, inst->classIndex) * sizeof(int32_t));
 }
 
 static uint8_t ownerOf(uint8_t slot)
@@ -2076,17 +2338,17 @@ static void slotEvent(BmGame *g, uint8_t slot, BmScriptEvent event, int32_t arg)
   uint16_t c = (uint16_t)t->cls[slot], in = 0;
   const BmVmModule *m = refModule(a, &a->attachRef[slot], c, &in);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
-  loadSlot(t, slot, in, &inst);
+  loadSlot(t, slot, m, in, &inst);
   uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = ownerOf(slot);
   a->currentSlot = slot;
-  bmVmEventWith(m, &host, &inst, event, arg);
+  bmVmEventWith(m, host, &inst, event, arg);
   a->current = current;
   a->currentSlot = currentSlot;
   // The event may have detached or replaced this very attachment.
-  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, &inst);
+  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, m, &inst);
 }
 
 // tick(), state code and the lifetime of the attachment in `slot`.
@@ -2094,18 +2356,33 @@ static void slotFrame(BmGame *g, uint8_t slot)
 {
   BmActors *a = &g->actors;
   BmAttachments *t = &g->attachments;
-  slotEvent(g, slot, BM_SCRIPT_EVENT_tick, 0);
   if (t->classKey[slot] == 0 || t->cls[slot] < 0) return;
   uint16_t c = (uint16_t)t->cls[slot], in = 0;
   BmVmModule *m = refModule(a, &a->attachRef[slot], c, &in);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
-  loadSlot(t, slot, in, &inst);
+  // The instance copied in once for tick() and the state code (as slotEvent, then the step).
+  loadSlot(t, slot, m, in, &inst);
+  uint8_t current = a->current, currentSlot = a->currentSlot;
   a->current = ownerOf(slot);
   a->currentSlot = slot;
-  bmVmStep(m, &host, &inst);
-  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, &inst);
+  bmVmEventWith(m, host, &inst, BM_SCRIPT_EVENT_tick, 0);
+  a->current = current;
+  a->currentSlot = currentSlot;
+  if (t->classKey[slot] == 0 || t->cls[slot] < 0) return;
+  if (t->cls[slot] != (int16_t)c)
+  {
+    // tick() replaced the attachment: the new one's code steps.
+    c = (uint16_t)t->cls[slot];
+    m = refModule(a, &a->attachRef[slot], c, &in);
+    if (m == NULL) return;
+    loadSlot(t, slot, m, in, &inst);
+  }
+  a->current = ownerOf(slot);
+  a->currentSlot = slot;
+  bmVmStep(m, host, &inst);
+  if (t->classKey[slot] != 0 && t->cls[slot] == (int16_t)c) storeSlot(t, slot, m, &inst);
   // A lifetime ends after the frame's work.
   if (t->lifetime[slot] != 0 && --t->lifetime[slot] == 0)
   {
@@ -2168,10 +2445,10 @@ static void findButtonNames(BmGame *g)
     BM_ATTACH_BUTTONS(X)
 #undef X
   };
-  for (uint8_t b = 0; b < sizeof(names) / sizeof(names[0]); b++) t->buttonName[b] = findString(g->pPack, names[b]);
+  findStrings(g->pPack, names, (uint8_t)(sizeof(names) / sizeof(names[0])), t->buttonName);
   // And the names a screen's buttons have (screens.h).
   static const char *const screenNames[10] = { "Up", "Down", "Left", "Right", "A", "B", "Start", "Select", "L", "R" };
-  for (uint8_t b = 0; b < 10; b++) g->screens.buttonName[b] = findString(g->pPack, screenNames[b]);
+  findStrings(g->pPack, screenNames, 10, g->screens.buttonName);
 }
 
 // The room's own object (class "@room", written by the cooker from the map's properties).
@@ -2246,7 +2523,7 @@ static bool attachKey(BmGame *g, uint8_t slot, uint32_t key, uint16_t lifetime, 
   t->cls[slot] = c;
   t->occupied |= (uint16_t)(1u << slot);
   t->lifetime[slot] = lifetime;
-  storeSlot(t, slot, &inst);
+  storeSlot(t, slot, NULL, &inst);
   slotEvent(g, slot, BM_SCRIPT_EVENT_attached, 0);
   return true;
 }
@@ -2405,9 +2682,115 @@ void bmAttachmentsRoomFrame(BmGame *g)
   BmAttachments *t = &g->attachments;
   if ((t->occupied >> BM_ATTACH_ROOM_FIRST) == 0) return;
   uint32_t started = bmHalCycles();
+  static const uint16_t buttonKeys[] = {
+#define X(name, key) key,
+    BM_ATTACH_BUTTONS(X)
+#undef X
+  };
+  uint16_t changed = (uint16_t)(g->keysNow ^ g->keysBefore);
   for (uint8_t s = BM_ATTACH_ROOM_FIRST; s < BM_ATTACH_SLOTS; s++)
+  {
+    if (t->classKey[s] == 0 || t->cls[s] < 0) continue;
+    // The buttons that went down or up, as the player's attachments get them, then tick().
+    for (uint8_t b = 0; b < sizeof(buttonKeys) / sizeof(buttonKeys[0]) && changed != 0; b++)
+      if ((changed & buttonKeys[b]) && t->buttonName[b] != BM_VM_NONE && t->classKey[s] != 0)
+        slotEvent(g, s, (g->keysNow & buttonKeys[b]) ? BM_SCRIPT_EVENT_press : BM_SCRIPT_EVENT_release, t->buttonName[b]);
     if (t->classKey[s] != 0 && t->cls[s] >= 0) slotFrame(g, s);
+  }
   bm_script_cycles += bmHalCycles() - started;
+}
+
+// touched(object) and untouched(object) for the attachments: the room's named objects the
+// player began or stopped touching (an object's box as for touch(), a Trigger's or other
+// rectangle's). Only while an attachment handles one of them; the room's objects' names'
+// string ids are the pack's (read with the room's objects).
+typedef struct TouchCandidate
+{
+  uint16_t name;            // the object's name's string id
+  int16_t x0, x1, y0, y1;   // a rectangle: touched while x0 < the player's x < x1, y0 < y < y1
+  int8_t actor;             // or the actor whose object it is (-1: none)
+  uint8_t object;
+} TouchCandidate;
+static TouchCandidate s_list[BM_GAME_MAX_OBJECTS] BM_GBA_EWRAM_BSS;
+static uint8_t s_listCount, s_listActors;
+static int16_t s_listHw, s_listPh;
+static uint8_t s_touched[BM_GAME_MAX_OBJECTS] BM_GBA_EWRAM_BSS;   // s_list's touched last frame
+static bool s_touchNames;                         // s_list made for this room
+// Whether an attachment handles touched() or untouched(), for the classes attached then.
+static int16_t s_wantCls[BM_ATTACH_SLOTS];
+static uint16_t s_wantOccupied;
+static bool s_want, s_wantKnown;
+
+void bmAttachmentsTouchFrame(BmGame *g)
+{
+  BmAttachments *t = &g->attachments;
+  BmActors *a = &g->actors;
+  // (Looked at again when what is attached changed.)
+  if (!s_wantKnown || s_wantOccupied != t->occupied || memcmp(s_wantCls, t->cls, sizeof(s_wantCls)) != 0)
+  {
+    s_want = false;
+    s_wantOccupied = t->occupied;
+    memcpy(s_wantCls, t->cls, sizeof(s_wantCls));
+    for (uint8_t s = 0; s < BM_ATTACH_SLOTS; s++)
+    {
+      if (t->classKey[s] == 0 || t->cls[s] < 0) continue;
+      uint16_t in = 0;
+      const BmVmModule *m = refModule(a, &a->attachRef[s], (uint16_t)t->cls[s], &in);
+      s_want |= m != NULL && (bmVmClassHandles(m, in, BM_SCRIPT_EVENT_touched) || bmVmClassHandles(m, in, BM_SCRIPT_EVENT_untouched));
+    }
+    s_wantKnown = true;
+  }
+  if (!s_want) return;
+  // The room's named objects that can be touched, worked out when the room is entered, objects
+  // are made, or the player's box changes: an actor's (its box, as touch()) or a rectangle's,
+  // as the range of places of the player's middle that touch it.
+  int16_t hw = g->playerParams.halfWidth, ph = g->playerParams.height;
+  if (!s_touchNames || s_listActors != a->count || s_listHw != hw || s_listPh != ph)
+  {
+    uint16_t count = g->objectCount < BM_GAME_MAX_OBJECTS ? g->objectCount : BM_GAME_MAX_OBJECTS;
+    s_listCount = 0;
+    for (uint16_t o = 0; o < count; o++)
+    {
+      const BmObjectView *v = &g->objects[o];
+      if (v->name == NULL || v->name[0] == 0) continue;
+      TouchCandidate *c = &s_list[s_listCount];
+      c->object = (uint8_t)o;
+      c->actor = -1;
+      for (uint8_t i = 0; i < a->count; i++)
+        if (a->object[i] == o) c->actor = (int8_t)i;
+      if (c->actor < 0)
+      {
+        if (!((v->kind == BM_OBJECT_TRIGGER || v->kind == BM_OBJECT_DOOR || v->kind == BM_OBJECT_OTHER) && v->w != 0 && v->h != 0)) continue;
+        c->x0 = (int16_t)(v->x - hw), c->x1 = (int16_t)(v->x + (int16_t)v->w + hw);
+        c->y0 = v->y, c->y1 = (int16_t)(v->y + (int16_t)v->h + ph);
+      }
+      c->name = v->nameId;   // (the pack's: no string looked for)
+      if (c->name != BM_VM_NONE) s_listCount++;
+    }
+    if (!s_touchNames) memset(s_touched, 0, sizeof(s_touched));
+    s_touchNames = true;
+    s_listActors = a->count, s_listHw = hw, s_listPh = ph;
+  }
+  int16_t px = (int16_t)BM_FIX_INT(g->player.x), py = (int16_t)BM_FIX_INT(g->player.y);
+  for (uint8_t k = 0; k < s_listCount; k++)
+  {
+    const TouchCandidate *c = &s_list[k];
+    bool touching;
+    if (c->actor >= 0)
+    {
+      uint8_t i = (uint8_t)c->actor;
+      if (a->gone[i]) touching = false;
+      // (bmActorsFrame asked this frame for a class with touch() or leave(): its answer.)
+      else touching = s_handlesModule[i] != NULL && s_handles[i] != 0 ? a->touching[i] != 0 : touchesPlayer(g, i);   // (hidden too, as touch(): a pickup hides itself)
+    }
+    else touching = px > c->x0 && px < c->x1 && py > c->y0 && py < c->y1;
+    if (touching == (s_touched[k] != 0)) continue;
+    s_touched[k] = touching;
+    uint32_t started = bmHalCycles();
+    for (uint8_t s = 0; s < BM_ATTACH_SLOTS; s++)
+      if (t->classKey[s] != 0 && t->cls[s] >= 0) slotEvent(g, s, touching ? BM_SCRIPT_EVENT_touched : BM_SCRIPT_EVENT_untouched, c->name);
+    bm_script_cycles += bmHalCycles() - started;
+  }
 }
 
 void bmAttachmentsLeaveRoom(BmGame *g)
@@ -2417,6 +2800,11 @@ void bmAttachmentsLeaveRoom(BmGame *g)
 
 void bmAttachmentsEnterRoom(BmGame *g)
 {
+  // A new room: its objects are not touched yet (touched() for those the player stands in).
+  memset(s_touched, 0, sizeof(s_touched));
+  s_touchNames = false;
+  s_wantKnown = false;
+  memset(s_handlesModule, 0, sizeof(s_handlesModule));
   const BmObjectView *o = roomObject(g);
   if (o == NULL) return;
   const char *list = bmGameObjectProperty(g, o, "attach");
@@ -2476,14 +2864,16 @@ static void screenRun(BmGame *g, uint8_t s, BmScriptEvent event, int32_t arg, bo
   uint32_t key = t->classKey[s];
   BmVmModule *m = refModule(a, &a->screenRef[s], c, &in);
   if (m == NULL) return;
-  BmVmHost host = hostOf(g);
+  const BmVmHost *host = hostOf(g);
   BmVmInstance inst;
   loadScreen(t, s, in, &inst);
-  uint8_t current = a->current, currentSlot = a->currentSlot;
+  uint8_t current = a->current, currentSlot = a->currentSlot, runTop = t->runTop;
   a->current = BM_ACTORS_SCREEN;
   a->currentSlot = s;
-  if (step) bmVmStep(m, &host, &inst);
-  else bmVmEventWith(m, &host, &inst, event, arg);
+  t->runTop = t->count;
+  if (step) bmVmStep(m, host, &inst);
+  else bmVmEventWith(m, host, &inst, event, arg);
+  t->runTop = runTop;
   a->current = current;
   a->currentSlot = currentSlot;
   // The screen may have closed itself (or opened another one in its place).
