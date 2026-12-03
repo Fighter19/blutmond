@@ -279,6 +279,14 @@ void bmSpriteHide(uint8_t index)
   }
 }
 
+void bmSpriteHideRange(uint8_t first, uint8_t end)
+{
+  if (end > BM_SPRITE_COUNT) end = BM_SPRITE_COUNT;
+  if (first >= end) return;
+  for (uint16_t *p = &s_oam[first * 4], *pEnd = &s_oam[end * 4]; p < pEnd; p += 4) *p = 0x0200;
+  s_oamDirty = true;
+}
+
 uint32_t bmVideoWaitFrame(void)
 {
   uint32_t frame = bmHalVideoWaitVBlank();

@@ -130,6 +130,8 @@ typedef struct BmSprite
 /// Sets a sprite in the shadow OAM; it appears after the next bmVideoWaitFrame().
 BmResult bmSpriteSet(uint8_t index, const BmSprite *pSprite);
 void bmSpriteHide(uint8_t index);
+/// Hides sprites first to end - 1 (each frame: those not drawn this frame).
+void bmSpriteHideRange(uint8_t first, uint8_t end);
 
 /// Affine matrix 0..31 in the shadow OAM: screen to texture, 8.8 fixed point. For a pixel at
 /// (dx, dy) from the sprite's centre the texture's pixel is (pa dx + pb dy, pc dx + pd dy) from

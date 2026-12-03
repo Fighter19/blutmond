@@ -1109,10 +1109,7 @@ static void updateSprites(BmGame *g)
                    .paletteBank = 15, .priority = 1, .visible = true };
     bmSpriteSet(next++, &b);
   }
-  while (next < BM_GAME_MAX_OAM)
-  {
-    bmSpriteHide(next++);
-  }
+  bmSpriteHideRange(next, BM_GAME_MAX_OAM);
 }
 
 // --- Rooms, camera ----------------------------------------------------------------------------
