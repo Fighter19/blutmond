@@ -19,9 +19,8 @@ static inline int32_t clip(int32_t v)
 // (muffle): one-pole filters, y += (x - y) * (256 - k) / 256, kept in 8.8. (At k = 0 they pass
 // the samples unchanged; the song's echo has its own loop without them, as it plays most of
 // the time.) In IWRAM as Thumb code: rooms with acoustics are few, IWRAM is full.
-BM_IWRAM_THUMB uint32_t bmSoundFinishRoom(BmSound *s, const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count, uint32_t check)
+BM_IWRAM_THUMB void bmSoundFinishRoom(BmSound *s, const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count)
 {
-  uint32_t a = check & 0xFFFF, b = check >> 16;
   int8_t *echoLeft = s->pEchoLeft, *echoRight = s->pEchoRight;
   uint32_t position = s->echoPosition, delay = s->echoDelay;
   int32_t feedback = s->echoFeedback;
@@ -47,17 +46,12 @@ BM_IWRAM_THUMB uint32_t bmSoundFinishRoom(BmSound *s, const int32_t *pSum, int8_
     r = mixR >> 8;
     pLeft[i] = (int8_t)l;
     pRight[i] = (int8_t)r;
-    a += (uint8_t)l;
-    b += a;
-    a += (uint8_t)r;
-    b += a;
   }
   s->echoPosition = (uint16_t)position;
   s->echoLow[0] = (int16_t)echoL;
   s->echoLow[1] = (int16_t)echoR;
   s->mixLow[0] = (int16_t)mixL;
   s->mixLow[1] = (int16_t)mixR;
-  return (a & 0xFFFF) | (b << 16);
 }
 
 
@@ -76,7 +70,7 @@ const int8_t *bmSoundEffectsRoom(BmSound *s, const int32_t *pSum, uint32_t count
   s->echoPosition = s->fxEchoPosition < s->echoDelay ? s->fxEchoPosition : 0;
   memcpy(s->echoLow, s->fxEchoLow, sizeof(s->echoLow));
   memcpy(s->mixLow, s->fxMixLow, sizeof(s->mixLow));
-  bmSoundFinishRoom(s, pSum, out, out + BM_SOUND_FRAME_SAMPLES, count, 0);
+  bmSoundFinishRoom(s, pSum, out, out + BM_SOUND_FRAME_SAMPLES, count);
   s->fxEchoPosition = s->echoPosition;
   memcpy(s->fxEchoLow, s->echoLow, sizeof(s->echoLow));
   memcpy(s->fxMixLow, s->mixLow, sizeof(s->mixLow));

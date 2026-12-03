@@ -88,7 +88,7 @@ int32_t bmLightIntensity(const BmLight *l, uint32_t frame)
 static int16_t s_faces[15][15] BM_EWRAM_BSS;
 
 // Palette mode: the room's banks per intensity step (presentPalette).
-static uint16_t s_paletteCache[BM_LIGHT_CACHE_STEPS][16 * 16] BM_EWRAM_BSS;
+static uint16_t s_paletteCache[BM_LIGHT_CACHE_STEPS][16 * 16] BM_EWRAM_BSS __attribute__((aligned(4)));   // (aligned: written a word at a time)
 
 // The last shadow rays, by where they started (in 4 pixel steps) and the light: a figure that
 // stays put (or moves within 4 pixels) does not cast its rays again.
@@ -374,86 +374,112 @@ static void LIGHT_KERNEL regionBank(uint16_t *out, const int16_t *faces, int32_t
   }
 }
 
-typedef struct LitSource
+#if !BM_LIGHT_NARROW
+// A sprite bank's light in two parts: what depends on where the figure is and how it is drawn
+// (each slot's N·L and highlight per light, LitGeom: two square roots and four divisions a
+// light, the products of every slot), kept per bank; and the colours from those and the
+// lights' strength (litShade). A flickering light changes only the strength: a figure standing
+// is lit again from what was kept.
+typedef struct LitGeom
 {
-  int32_t dx, dy, dz, inv;       // toward the light; 65536 / its length
-  int32_t strength;              // the light reaching the figure, 256 = 1.0
-  int32_t hx, hy, hz, invH;      // the half vector for shiny slots; 65536 / its length
-} LitSource;
+  int32_t x, y;                  // the figure's middle it was found for
+  uint8_t sheet, palette;        // the bank's sheet and palette (0xFF: nothing kept)
+  uint8_t flip;                  // bit 0 mirrored, bit 1 upside down
+  uint8_t sources;               // bit k: light k reaches the figure (its terms below)
+  int16_t nl[BM_LIGHT_MAX_SOURCES][16];   // max(0, N·L) per slot, 256 = 1.0
+  int16_t sp[BM_LIGHT_MAX_SOURCES][16];   // a shiny slot's highlight (N·H)^8 before the strength; 0: none
+  // The bank's colours as shaded from these, for the intensities a flickering light is shown at
+  // (presentSprites: its steps), the intensity each was for (-1: none).
+  int16_t shadedNow[BM_LIGHT_CACHE_STEPS];
+  uint8_t shadedNext;
+  uint16_t shaded[BM_LIGHT_CACHE_STEPS][16] __attribute__((aligned(4)));
+} LitGeom;
 
-typedef struct LitArgs
+static LitGeom s_geom[BM_GAME_BANKS] BM_EWRAM_BSS;
+
+// Per slot N·L and the highlight, for the lights in `sources`. `normals` NULL: every slot faces
+// the viewer.
+static void litGeom(LitGeom *pGeom, const BmLight *l, const uint8_t *normals, int32_t x, int32_t y, bool mirrored, bool upsideDown,
+                    uint8_t sources)
 {
-  int32_t count;                 // lights reaching the figure
-  LitSource s[BM_LIGHT_MAX_SOURCES];
-  int32_t lr, lg, lb;            // the light's colour, 256 = full
-  int32_t ambient;
-  int32_t red, green, blue;      // the light's colour, 0..31
-} LitArgs;
+  for (uint8_t k = 0; k < l->sourceCount; k++)
+  {
+    if (!(sources & (1u << k))) continue;
+    int32_t dx = mirrored ? x - l->sx[k] : l->sx[k] - x, dy = upsideDown ? y - l->sy[k] : l->sy[k] - y, dz = l->height;
+    int32_t len = (int32_t)isqrt((uint32_t)(dx * dx + dy * dy + dz * dz));
+    int32_t inv = 65536 / (len == 0 ? 1 : len);
+    int32_t hx = dx * inv >> 8, hy = dy * inv >> 8, hz = (dz * inv >> 8) + 256;
+    int32_t hl = (int32_t)isqrt((uint32_t)(hx * hx + hy * hy + hz * hz));
+    int32_t invH = 65536 / (hl == 0 ? 1 : hl);
+    pGeom->nl[k][0] = pGeom->sp[k][0] = 0;
+    for (int32_t i = 1; i < 16; i++)
+    {
+      int32_t nx = 0, ny = 0, nz = 127, flags = 0;
+      if (normals != NULL)
+      {
+        nx = (int8_t)normals[i * 4];
+        ny = (int8_t)normals[i * 4 + 1];
+        nz = (int8_t)normals[i * 4 + 2];
+        flags = normals[i * 4 + 3];
+      }
+      int32_t nl = (nx * dx + ny * dy + nz * dz) * inv >> 15;   // 256 = 1.0
+      pGeom->nl[k][i] = (int16_t)(nl > 0 ? nl : 0);
+      int32_t sp = 0;
+      if (flags & BM_SPRITE_SLOT_SHINY)
+      {
+        int32_t nh = (nx * hx + ny * hy + nz * hz) * invH >> 15;   // 256 = 1.0
+        if (nh > 0)
+        {
+          sp = nh;
+          for (int32_t e = 0; e < 3; e++) sp = sp * sp >> 8;   // ^8
+        }
+      }
+      pGeom->sp[k][i] = (int16_t)sp;
+    }
+  }
+}
 
 // A sprite bank: per slot albedo × (ambient + light × max(0, N·L)), shiny slots a highlight,
-// emissive ones as drawn. `normals` NULL: every slot faces the viewer.
-static inline __attribute__((always_inline)) void litSlotsWith(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const LitArgs *a,
-                                                               const uint8_t *k)
+// emissive ones as drawn; `strength[k]`: light k reaching the figure (256 = 1.0). `k` the colour
+// correction's curve, or NULL.
+static void LIGHT_KERNEL litShade(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const LitGeom *pGeom, const BmLight *l,
+                                  const int32_t *strength, const int32_t *pColour, const uint8_t *curve)
 {
+  int32_t lr = pColour[0], lg = pColour[1], lb = pColour[2];   // the light's colour, 256 = full
   out[0] = 0;
   for (int32_t i = 1; i < 16; i++)
   {
     uint32_t c = (uint32_t)pal[i * 2] | (uint32_t)pal[i * 2 + 1] << 8;
-    int32_t nx = 0, ny = 0, nz = 127, flags = 0;
-    if (normals != NULL)
-    {
-      nx = (int8_t)normals[i * 4];
-      ny = (int8_t)normals[i * 4 + 1];
-      nz = (int8_t)normals[i * 4 + 2];
-      flags = normals[i * 4 + 3];
-    }
+    int32_t flags = normals != NULL ? normals[i * 4 + 3] : 0;
     if (flags & BM_SPRITE_SLOT_EMISSIVE)
     {
-      out[i] = (uint16_t)(k != NULL ? (uint32_t)(k[c & 31] | k[(c >> 5) & 31] << 5 | k[(c >> 10) & 31] << 10) : c);
+      out[i] = (uint16_t)(curve != NULL ? (uint32_t)(curve[c & 31] | curve[(c >> 5) & 31] << 5 | curve[(c >> 10) & 31] << 10) : c);
       continue;
     }
     int32_t t = 0;
-    for (int32_t k = 0; k < a->count; k++)
-    {
-      const LitSource *q = &a->s[k];
-      int32_t nl = (nx * q->dx + ny * q->dy + nz * q->dz) * q->inv >> 15;   // 256 = 1.0
-      if (nl > 0) t += nl * q->strength >> 8;
-    }
-    int32_t fr = a->ambient + (t * a->lr >> 8), fg = a->ambient + (t * a->lg >> 8), fb = a->ambient + (t * a->lb >> 8);
+    for (uint8_t k = 0; k < l->sourceCount; k++)
+      if (pGeom->sources & (1u << k)) t += pGeom->nl[k][i] * strength[k] >> 8;
+    int32_t fr = l->ambient + (t * lr >> 8), fg = l->ambient + (t * lg >> 8), fb = l->ambient + (t * lb >> 8);
     fr = fr > 256 ? 256 : fr;
     fg = fg > 256 ? 256 : fg;
     fb = fb > 256 ? 256 : fb;
     int32_t r = (int32_t)(((c & 31) * (uint32_t)fr + 128) >> 8), gr = (int32_t)((((c >> 5) & 31) * (uint32_t)fg + 128) >> 8),
             b = (int32_t)((((c >> 10) & 31) * (uint32_t)fb + 128) >> 8);
-    for (int32_t k = 0; k < a->count && (flags & BM_SPRITE_SLOT_SHINY); k++)
-    {
-      const LitSource *q = &a->s[k];
-      int32_t nh = (nx * q->hx + ny * q->hy + nz * q->hz) * q->invH >> 15;   // 256 = 1.0
-      if (nh <= 0) continue;
-      int32_t sp = nh;
-      for (int32_t e = 0; e < 3; e++) sp = sp * sp >> 8;     // ^8
-      sp = sp * q->strength >> 8;
-      r += a->red * sp >> 8;
-      gr += a->green * sp >> 8;
-      b += a->blue * sp >> 8;
-    }
+    if (flags & BM_SPRITE_SLOT_SHINY)
+      for (uint8_t k = 0; k < l->sourceCount; k++)
+      {
+        if (!(pGeom->sources & (1u << k))) continue;
+        int32_t sp = pGeom->sp[k][i] * strength[k] >> 8;
+        r += l->red * sp >> 8;
+        gr += l->green * sp >> 8;
+        b += l->blue * sp >> 8;
+      }
     r = r > 31 ? 31 : r;
     gr = gr > 31 ? 31 : gr;
     b = b > 31 ? 31 : b;
-    if (k != NULL) r = k[r], gr = k[gr], b = k[b];
+    if (curve != NULL) r = curve[r], gr = curve[gr], b = curve[b];
     out[i] = (uint16_t)(r | gr << 5 | b << 10);
   }
-}
-
-#if !BM_LIGHT_NARROW
-static void LIGHT_KERNEL litSlots(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const LitArgs *a)
-{
-  litSlotsWith(out, pal, normals, a, NULL);
-}
-
-static void LIGHT_KERNEL litSlotsCurved(uint16_t *out, const uint8_t *pal, const uint8_t *normals, const LitArgs *a, const uint8_t *k)
-{
-  litSlotsWith(out, pal, normals, a, k);
 }
 #endif
 
@@ -741,8 +767,14 @@ static void presentPalette(BmGame *g, bool all)
     if ((d < 0 ? -d : d) < (e < 0 ? -e : e)) k = (int8_t)i;
   }
   if (k == l->shownStep) return;
-  for (uint32_t b = 0; b < banks; b++)
-    if (l->shownStep < 0 || (l->litBanks & (1u << b))) bmPaletteWriteRaw((uint16_t)((first + b) * 16), s_paletteCache[k] + b * 16, 16);
+  // (Banks next to each other in one write.)
+  for (uint32_t b = 0; b < banks;)
+  {
+    uint32_t end = b;
+    while (end < banks && (l->shownStep < 0 || (l->litBanks & (1u << end)))) end++;
+    if (end > b) bmPaletteWriteRaw((uint16_t)((first + b) * 16), s_paletteCache[k] + b * 16, (uint16_t)((end - b) * 16));
+    b = end + 1;
+  }
   l->shownStep = k;
 }
 
@@ -831,6 +863,27 @@ static bool shadowedCached(const BmGame *g, int32_t x, int32_t y, uint8_t source
   return shadow;
 }
 
+static int32_t reach(const BmGame *g, int32_t x, int32_t y, uint8_t source);
+
+// What reached a figure last, per sprite bank (and the player, after them), by its place: one
+// that stays put is not measured again (the lights stay where the room put them).
+static int32_t s_fallX[BM_GAME_BANKS + 1] BM_EWRAM_BSS, s_fallY[BM_GAME_BANKS + 1] BM_EWRAM_BSS;
+static int32_t s_fallOf[BM_GAME_BANKS + 1][BM_LIGHT_MAX_SOURCES] BM_EWRAM_BSS;
+static uint16_t s_fallKept BM_EWRAM_BSS;   // bit per slot: s_fallOf holds its place's
+
+static void fallAt(const BmGame *g, uint8_t slot, int32_t x, int32_t y, int32_t *pFall)
+{
+  const BmLight *l = &g->light;
+  if (!(s_fallKept & (1u << slot)) || s_fallX[slot] != x || s_fallY[slot] != y)
+  {
+    for (uint8_t k = 0; k < l->sourceCount; k++) s_fallOf[slot][k] = reach(g, x, y, k);
+    s_fallX[slot] = x;
+    s_fallY[slot] = y;
+    s_fallKept = (uint16_t)(s_fallKept | 1u << slot);
+  }
+  for (uint8_t k = 0; k < l->sourceCount; k++) pFall[k] = s_fallOf[slot][k];
+}
+
 static int32_t reach(const BmGame *g, int32_t x, int32_t y, uint8_t source)
 {
   const BmLight *l = &g->light;
@@ -887,31 +940,26 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
     a.blue = l->blue;
   }
 #else
-  LitArgs a;
-  a.count = 0;
+  // What the figure's place and drawing give, kept while they stay (litGeom).
+  LitGeom *geom = &s_geom[bank];
+  uint8_t sources = 0, flip = (uint8_t)(mirrored | upsideDown << 1);
+  int32_t strength[BM_LIGHT_MAX_SOURCES];
   for (uint8_t k = 0; k < l->sourceCount; k++)
   {
-    if (fall[k] == 0) continue;
-    LitSource *q = &a.s[a.count++];
-    q->dx = mirrored ? x - l->sx[k] : l->sx[k] - x;
-    q->dy = upsideDown ? y - l->sy[k] : l->sy[k] - y;
-    q->dz = l->height;
-    int32_t len = (int32_t)isqrt((uint32_t)(q->dx * q->dx + q->dy * q->dy + q->dz * q->dz));
-    q->inv = 65536 / (len == 0 ? 1 : len);
-    q->strength = fall[k] * l->now >> 8;
-    q->hx = q->dx * q->inv >> 8;
-    q->hy = q->dy * q->inv >> 8;
-    q->hz = (q->dz * q->inv >> 8) + 256;
-    int32_t hl = (int32_t)isqrt((uint32_t)(q->hx * q->hx + q->hy * q->hy + q->hz * q->hz));
-    q->invH = 65536 / (hl == 0 ? 1 : hl);
+    strength[k] = fall[k] * l->now >> 8;
+    if (fall[k] != 0) sources |= (uint8_t)(1u << k);
   }
-  a.lr = l->red * 256 / 31;
-  a.lg = l->green * 256 / 31;
-  a.lb = l->blue * 256 / 31;
-  a.ambient = l->ambient;
-  a.red = l->red;
-  a.green = l->green;
-  a.blue = l->blue;
+  if (geom->sheet != g->bankSheet[bank] || geom->palette != palette || geom->x != x || geom->y != y || geom->flip != flip || geom->sources != sources)
+  {
+    litGeom(geom, l, s->pNormals, x, y, mirrored, upsideDown, sources);
+    geom->sheet = g->bankSheet[bank];
+    geom->palette = palette;
+    geom->x = x;
+    geom->y = y;
+    geom->flip = flip;
+    geom->sources = sources;
+    for (uint8_t j = 0; j < BM_LIGHT_CACHE_STEPS; j++) geom->shadedNow[j] = -1;
+  }
 #endif
   uint16_t out[16];
   const BmColorCorrection *cc = bmPaletteCorrection();
@@ -936,8 +984,20 @@ static void litBank(BmGame *g, uint8_t bank, int32_t x, int32_t y, const int32_t
   else litSlotsNarrow(out, pal, s->pNormals, &a);
 #undef a
 #else
-  if (cc != NULL) litSlotsCurved(out, pal, s->pNormals, &a, cc->curve);
-  else litSlots(out, pal, s->pNormals, &a);
+  // The colours for this intensity kept (a standing figure under a flickering light), else shaded.
+  const uint16_t *kept = NULL;
+  for (uint8_t j = 0; j < BM_LIGHT_CACHE_STEPS && kept == NULL; j++)
+    if (geom->shadedNow[j] == (int16_t)l->now) kept = geom->shaded[j];
+  if (kept != NULL)
+  {
+    bmPaletteWriteRaw((uint16_t)(BM_HAL_PALETTE_OBJ_OFFSET + bank * 16), kept, 16);
+    return;
+  }
+  int32_t colour[3] = { l->red * 256 / 31, l->green * 256 / 31, l->blue * 256 / 31 };
+  litShade(out, pal, s->pNormals, geom, l, strength, colour, cc != NULL ? cc->curve : NULL);
+  memcpy(geom->shaded[geom->shadedNext], out, sizeof(out));
+  geom->shadedNow[geom->shadedNext] = (int16_t)l->now;
+  geom->shadedNext = (uint8_t)((geom->shadedNext + 1) % BM_LIGHT_CACHE_STEPS);
 #endif
   bmPaletteWriteRaw((uint16_t)(BM_HAL_PALETTE_OBJ_OFFSET + bank * 16), out, 16);
 }
@@ -953,7 +1013,15 @@ static bool s_glow[BM_GAME_BANKS] BM_EWRAM_BSS;
 // The flicker's steps for the sprites (in every mode; the palette mode's are the same).
 static int32_t s_spriteStepAt[BM_LIGHT_CACHE_STEPS] BM_EWRAM_BSS;
 
-static void presentSprites(BmGame *g)
+// Where the next frame's lighting of sprite banks starts: when more figures moved than are lit in
+// one frame, the ones left are lit first in the next.
+static uint8_t s_litFrom BM_EWRAM_BSS;
+
+// At most this many banks lit in the light a frame (each some thousand cycles: a layered figure
+// walking would light all its layers in one frame), but every one on entering a room.
+#define LIT_A_FRAME 2
+
+static void presentSprites(BmGame *g, bool all)
 {
   BmLight *l = &g->light;
 #if BM_LIGHT_NARROW
@@ -976,14 +1044,32 @@ static void presentSprites(BmGame *g)
   }
   int32_t px = BM_FIX_INT(g->player.x), py = BM_FIX_INT(g->player.y) - 14;
   int32_t playerFall[BM_LIGHT_MAX_SOURCES], fall[BM_LIGHT_MAX_SOURCES];   // the player's: once for all its banks
-  for (uint8_t k = 0; k < l->sourceCount; k++) playerFall[k] = reach(g, px, py, k);
-  uint32_t lit = 0;
-  for (uint8_t b = 0; b < BM_GAME_BANKS; b++)
+  fallAt(g, BM_GAME_BANKS, px, py, playerFall);
+  // Per sheet, once a frame: whether the player is drawn with it, and how many actors are shown
+  // with it (up to 2) and the last of them (rather than looking through them for every bank).
+  uint32_t playerSheets = 0;
+  for (uint8_t i = 0; i < g->playerSheetCount; i++)
+    if (g->playerSheets[i] >= 0 && g->playerSheets[i] < 32) playerSheets |= 1u << g->playerSheets[i];
+  uint8_t shownWith[BM_GAME_MAX_SHEETS], onlyWith[BM_GAME_MAX_SHEETS];
+  memset(shownWith, 0, sizeof(shownWith));
+  {
+    const BmActors *a = &g->actors;
+    for (uint8_t i = 0; i < a->count; i++)
+    {
+      int8_t sh = a->sheet[i];
+      if (sh < 0 || sh >= BM_GAME_MAX_SHEETS || a->hidden[i]) continue;
+      if (shownWith[sh] < 2) shownWith[sh]++;
+      if (shownWith[sh] == 1) onlyWith[sh] = i;
+    }
+  }
+  uint32_t lit = 0, inLight = 0;
+  int32_t deferred = -1;
+  uint8_t b = (uint8_t)(s_litFrom < BM_GAME_BANKS ? s_litFrom : 0);
+  for (uint8_t n = 0; n < BM_GAME_BANKS; n++, b = (uint8_t)(b + 1 == BM_GAME_BANKS ? 0 : b + 1))
   {
     if (g->bankSheet[b] == 0xFF) continue;
     int8_t sheet = (int8_t)g->bankSheet[b];
-    bool player = false;
-    for (uint8_t i = 0; i < g->playerSheetCount; i++) player |= g->playerSheets[i] == sheet;
+    bool player = sheet >= 0 && sheet < 32 && (playerSheets & (1u << sheet)) != 0;
     int32_t x = px, y = py;
     bool mirrored = g->player.facing < 0, upsideDown = g->player.flipped;
     bool dark = true;
@@ -994,9 +1080,7 @@ static void presentSprites(BmGame *g)
       int32_t best = -1;
       const BmActors *a = &g->actors;
       // (One actor drawn with the sheet, the usual: it, without measuring.)
-      uint8_t shown = 0, only = 0;
-      for (uint8_t i = 0; i < a->count && shown < 2; i++)
-        if (a->sheet[i] == sheet && !a->hidden[i]) shown++, only = i;
+      uint8_t shown = sheet >= 0 && sheet < BM_GAME_MAX_SHEETS ? shownWith[sheet] : 0, only = shown != 0 ? onlyWith[sheet] : 0;
       if (shown == 1)
         best = 0, x = BM_FIX_INT(a->x[only]), y = BM_FIX_INT(a->y[only]) - 8, mirrored = a->facing[only] < 0, upsideDown = false;
       for (uint8_t i = 0; i < a->count && shown > 1; i++)
@@ -1019,7 +1103,10 @@ static void presentSprites(BmGame *g)
       // Else the nearest effect drawn with it (a splash in a puddle under a lamp).
       for (uint8_t k = 0; k < BM_GAME_EFFECTS && best < 0; k++)
         if (g->effectAge[k] != 0 && g->effectSheet[k] == sheet) best = 0, x = g->effectX[k], y = g->effectY[k] - 4, mirrored = false, upsideDown = false;
-      for (uint8_t k = 0; k < l->sourceCount; k++) fall[k] = best < 0 ? 0 : reach(g, x, y, k);   // nothing shows it: ambient only
+      if (best < 0)
+        for (uint8_t k = 0; k < l->sourceCount; k++) fall[k] = 0;   // nothing shows it: ambient only
+      else
+        fallAt(g, b, x, y, fall);
     }
     // Out of the light a bank's colours are only darkened: written once while that lasts.
     bool same = l->objSheet[b] == (uint8_t)sheet && l->objPalette[b] == g->bankPalette[b];
@@ -1043,6 +1130,12 @@ static void presentSprites(BmGame *g)
     uint32_t forWhat = (uint32_t)(uint8_t)sheet | (uint32_t)(uint8_t)g->bankPalette[b] << 8 | (uint32_t)mirrored << 16 |
                        (uint32_t)upsideDown << 17 | (uint32_t)(l->now & 0x3FFF) << 18;
     if (same && !dark && s_objLitAt[b] == at && s_objLitFor[b] == forWhat) continue;
+    if (!dark && !all && inLight >= LIT_A_FRAME)
+    {
+      if (deferred < 0) deferred = b;   // lit next frame, first
+      continue;
+    }
+    if (!dark) inLight++;
     s_objLitAt[b] = at;
     s_objLitFor[b] = forWhat;
     litBank(g, b, x, y, fall, mirrored, upsideDown);
@@ -1052,6 +1145,7 @@ static void presentSprites(BmGame *g)
     if (dark) l->objDark |= (uint16_t)(1u << b);
     else l->objDark &= (uint16_t)~(1u << b);
   }
+  s_litFrom = (uint8_t)(deferred >= 0 ? deferred : 0);
   bm_light_banks = lit;
   l->now = now;
 }
@@ -1087,14 +1181,19 @@ void bmLightPresent(BmGame *g)
     memset(s_glowSheet, 0xFF, sizeof(s_glowSheet));
     memset(s_objLitAt, 0xFF, sizeof(s_objLitAt));
     memset(s_objLitFor, 0xFF, sizeof(s_objLitFor));
+    s_fallKept = 0;
+#if !BM_LIGHT_NARROW
+    for (uint8_t b = 0; b < BM_GAME_BANKS; b++) s_geom[b].sheet = 0xFF;
+#endif
     int32_t base = (int32_t)l->intensity * 4, span = base * (int32_t)l->flicker / 255;
     for (int32_t k = 0; k < BM_LIGHT_CACHE_STEPS; k++) s_spriteStepAt[k] = base - span + 2 * span * k / (BM_LIGHT_CACHE_STEPS - 1);
   }
-  if (l->mode == BM_LIGHT_PALETTE) presentPalette(g, l->fresh);
-  else presentLayer(g, l->fresh);
+  bool all = l->fresh;
+  if (l->mode == BM_LIGHT_PALETTE) presentPalette(g, all);
+  else presentLayer(g, all);
   l->fresh = false;
   uint32_t t1 = bmHalCycles();
-  presentSprites(g);
+  presentSprites(g, all);
   uint32_t t2 = bmHalCycles();
   bm_light_cycles[0] = t1 - t0;
   bm_light_cycles[1] = t2 - t1;

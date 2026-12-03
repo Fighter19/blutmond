@@ -453,6 +453,42 @@ static void runEnvelope(BmSoundVoice *v, uint32_t gain)
 
 // --- Mixing ---------------------------------------------------------------------------------
 
+#if defined(BM_PLATFORM_GBA)
+// The loop of a repeating wave (mixVoice) by hand: two samples a turn, the four sums read and
+// written together, the sample as the multiplier (an 8-bit one takes the fewest cycles). The
+// same sums as the C loop. `pState`: position, step, mask, left, right; the position comes back
+// in pState[0]. `pairs` >= 1.
+_Static_assert(FRAC == 12, "mixWavePairs shifts by 12");
+__attribute__((naked, noinline, section(".iwram.text"), target("arm")))
+static void mixWavePairs(__attribute__((unused)) const int8_t *pData, __attribute__((unused)) int32_t *pSum,
+                         __attribute__((unused)) uint32_t pairs, __attribute__((unused)) uint32_t *pState)
+{
+  __asm__ volatile(
+    "push   {r3-r11, lr}\n"
+    "ldmia  r3, {r4-r8}\n"            // position, step, mask, left, right
+    "add    r2, r1, r2, lsl #4\n"     // the end of the sums: 16 bytes a pair
+    "1:\n"
+    "and    r9, r6, r4, lsr #12\n"
+    "ldrsb  r9, [r0, r9]\n"
+    "add    r4, r4, r5\n"
+    "and    r10, r6, r4, lsr #12\n"
+    "ldrsb  r10, [r0, r10]\n"
+    "add    r4, r4, r5\n"
+    "ldmia  r1, {r3, r11, r12, lr}\n"
+    "mla    r3, r7, r9, r3\n"
+    "mla    r11, r8, r9, r11\n"
+    "mla    r12, r7, r10, r12\n"
+    "mla    lr, r8, r10, lr\n"
+    "stmia  r1!, {r3, r11, r12, lr}\n"
+    "cmp    r1, r2\n"
+    "bne    1b\n"
+    "pop    {r3}\n"
+    "str    r4, [r3]\n"
+    "pop    {r4-r11, lr}\n"
+    "bx     lr\n");
+}
+#endif
+
 // Adds one voice to the sums (left, right, left, right ...).
 BM_IWRAM_CODE static void mixVoice(BmSoundVoice *v, int32_t *pSum, uint32_t count)
 {
@@ -465,6 +501,16 @@ BM_IWRAM_CODE static void mixVoice(BmSoundVoice *v, int32_t *pSum, uint32_t coun
     // A wave that repeats and whose length is a power of two (all built-in waves): the
     // position wraps by masking, with no check per sample.
     uint32_t mask = samples - 1;
+#if defined(BM_PLATFORM_GBA)
+    if (count >= 2)
+    {
+      uint32_t state[5] = { position, step, mask, (uint32_t)left, (uint32_t)right };
+      mixWavePairs(data, pSum, count >> 1, state);
+      position = state[0];
+      pSum += 2 * (count & ~1u);
+      count &= 1;
+    }
+#endif
     int32_t *end = pSum + 2 * count;
     while (pSum != end)
     {
@@ -507,56 +553,153 @@ static inline int32_t clip(int32_t v)
   return v;
 }
 
-// Turns the sums into samples for both sides and keeps the checksum.
-BM_IWRAM_CODE static uint32_t finishPlain(const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count, uint32_t check)
+// Turns the sums into samples for both sides.
+BM_IWRAM_CODE static void finishPlain(const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count)
 {
-  uint32_t a = check & 0xFFFF, b = check >> 16;
   for (uint32_t i = 0; i < count; i++)
   {
-    int32_t l = clip(pSum[0] >> 8), r = clip(pSum[1] >> 8);
+    pLeft[i] = (int8_t)clip(pSum[0] >> 8);
+    pRight[i] = (int8_t)clip(pSum[1] >> 8);
     pSum += 2;
-    pLeft[i] = (int8_t)l;
-    pRight[i] = (int8_t)r;
-    a += (uint8_t)l;
-    b += a;
-    a += (uint8_t)r;
-    b += a;
   }
-  return (a & 0xFFFF) | (b << 16);
 }
 
-// The same with the echo: what was heard `delay` samples ago comes back, quieter.
-BM_IWRAM_CODE static uint32_t finishEcho(BmSound *s, const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count, uint32_t check)
+// One run of the echo (finishEcho): `count` samples, the lines not wrapping.
+typedef struct EchoRun
 {
-  uint32_t a = check & 0xFFFF, b = check >> 16;
-  int8_t *echoLeft = s->pEchoLeft, *echoRight = s->pEchoRight;
-  uint32_t position = s->echoPosition, delay = s->echoDelay;
-  int32_t feedback = s->echoFeedback;
-  for (uint32_t i = 0; i < count; i++)
+  int8_t *pEchoLeft, *pEchoRight;
+  const int32_t *pSum;
+  int8_t *pLeft, *pRight;
+  uint32_t count;
+  int32_t feedback;
+} EchoRun;
+
+#if defined(BM_PLATFORM_GBA)
+// By hand: the echo times the feedback rounded towards zero (x + (x >> 24 logical) is x + 255
+// for a negative x of less than 2^24), the sum >> 8 added, kept to 8 bits (x unchanged if it
+// is its own low byte sign-extended, else (x >> 31) ^ 127: 127 or -128). `count` >= 1.
+__attribute__((naked, noinline, section(".iwram.text"), target("arm")))
+static void echoRun(__attribute__((unused)) const EchoRun *pRun)
+{
+  __asm__ volatile(
+    "push   {r4-r11, lr}\n"
+    "ldmia  r0, {r0-r6}\n"            // echo left, right, sums, out left, right, count, feedback
+    "mov    r7, #0\n"
+    "1:\n"
+    "ldrsb  r8, [r0, r7]\n"
+    "ldrsb  r9, [r1, r7]\n"
+    "ldmia  r2!, {r10, r11}\n"
+    "mul    r8, r6, r8\n"
+    "mul    r9, r6, r9\n"
+    "add    r8, r8, r8, lsr #24\n"
+    "add    r9, r9, r9, lsr #24\n"
+    "mov    r10, r10, asr #8\n"
+    "add    r10, r10, r8, asr #8\n"
+    "mov    r11, r11, asr #8\n"
+    "add    r11, r11, r9, asr #8\n"
+    "mov    r12, r10, lsl #24\n"
+    "teq    r10, r12, asr #24\n"
+    "movne  r10, r10, asr #31\n"
+    "eorne  r10, r10, #127\n"
+    "mov    r12, r11, lsl #24\n"
+    "teq    r11, r12, asr #24\n"
+    "movne  r11, r11, asr #31\n"
+    "eorne  r11, r11, #127\n"
+    "strb   r10, [r0, r7]\n"
+    "strb   r11, [r1, r7]\n"
+    "strb   r10, [r3, r7]\n"
+    "strb   r11, [r4, r7]\n"
+    "add    r7, r7, #1\n"
+    "cmp    r7, r5\n"
+    "bne    1b\n"
+    "pop    {r4-r11, lr}\n"
+    "bx     lr\n");
+}
+#else
+static void echoRun(const EchoRun *pRun)
+{
+  const int32_t *pSum = pRun->pSum;
+  for (uint32_t i = 0; i < pRun->count; i++)
   {
     // The echo rounded towards zero, so it dies away: rounded down, a -1 (and with much
     // feedback a little more) would come back unchanged for ever, the end of the sound
     // repeating quietly once a delay.
-    int32_t el = echoLeft[position] * feedback, er = echoRight[position] * feedback;
+    int32_t el = pRun->pEchoLeft[i] * pRun->feedback, er = pRun->pEchoRight[i] * pRun->feedback;
     el = (el + ((el >> 31) & 255)) >> 8;
     er = (er + ((er >> 31) & 255)) >> 8;
     int32_t l = clip((pSum[0] >> 8) + el);
     int32_t r = clip((pSum[1] >> 8) + er);
     pSum += 2;
-    echoLeft[position] = (int8_t)l;
-    echoRight[position] = (int8_t)r;
-    if (++position >= delay) position = 0;
-    pLeft[i] = (int8_t)l;
-    pRight[i] = (int8_t)r;
-    a += (uint8_t)l;
-    b += a;
-    a += (uint8_t)r;
-    b += a;
+    pRun->pEchoLeft[i] = (int8_t)l;
+    pRun->pEchoRight[i] = (int8_t)r;
+    pRun->pLeft[i] = (int8_t)l;
+    pRun->pRight[i] = (int8_t)r;
+  }
+}
+#endif
+
+// The same with the echo: what was heard `delay` samples ago comes back, quieter. In runs up
+// to where the echo's lines wrap.
+static void finishEcho(BmSound *s, const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count)
+{
+  uint32_t position = s->echoPosition, delay = s->echoDelay;
+  while (count != 0)
+  {
+    uint32_t run = delay - position;
+    if (run > count) run = count;
+    EchoRun r = { s->pEchoLeft + position, s->pEchoRight + position, pSum, pLeft, pRight, run, s->echoFeedback };
+    echoRun(&r);
+    pSum += 2 * run;
+    pLeft += run;
+    pRight += run;
+    count -= run;
+    position += run;
+    if (position >= delay) position = 0;
   }
   s->echoPosition = (uint16_t)position;
-  return (a & 0xFFFF) | (b << 16);
 }
 
+// The checksum over a frame as heard (Fletcher's, over little-endian words of four samples, left
+// then right; the device's buffers are aligned: those words read at once).
+BM_IWRAM_CODE static uint32_t checksumWords(const uint32_t *pLeft, const uint32_t *pRight, uint32_t words, uint32_t a, uint32_t *pB)
+{
+  uint32_t b = *pB;
+  for (uint32_t i = 0; i < words; i++)
+  {
+    a += pLeft[i];
+    b += a;
+    a += pRight[i];
+    b += a;
+  }
+  *pB = b;
+  return a;
+}
+
+static uint32_t checksum(const int8_t *pLeft, const int8_t *pRight, uint32_t count, uint32_t check)
+{
+  uint32_t a = check & 0xFFFF, b = check >> 16, i = 0;
+  if ((((uintptr_t)pLeft | (uintptr_t)pRight) & 3) == 0)
+  {
+    a = checksumWords((const uint32_t *)(const void *)pLeft, (const uint32_t *)(const void *)pRight, count / 4, a, &b);
+    i = count & ~3u;
+  }
+  for (; i + 4 <= count; i += 4)
+  {
+    const uint8_t *l = (const uint8_t *)pLeft + i, *r = (const uint8_t *)pRight + i;
+    a += (uint32_t)l[0] | (uint32_t)l[1] << 8 | (uint32_t)l[2] << 16 | (uint32_t)l[3] << 24;
+    b += a;
+    a += (uint32_t)r[0] | (uint32_t)r[1] << 8 | (uint32_t)r[2] << 16 | (uint32_t)r[3] << 24;
+    b += a;
+  }
+  for (; i < count; i++)
+  {
+    a += (uint8_t)pLeft[i];
+    b += a;
+    a += (uint8_t)pRight[i];
+    b += a;
+  }
+  return (a & 0xFFFF) | (b << 16);
+}
 
 BM_IWRAM_CODE static void clearSums(int32_t *pSum, uint32_t count)
 {
@@ -574,39 +717,29 @@ void bmSoundSetEffectEcho(BmSound *s, int8_t *pEcho)
 }
 
 // The effects added to the music's output (dry: the sums >> 8; else the room's output for them,
-// left then right after BM_SOUND_FRAME_SAMPLES), kept to 8 bits; the checksum over what is heard.
-BM_IWRAM_CODE static uint32_t addEffects(const int32_t *pSum, const int8_t *pFx, int8_t *pLeft, int8_t *pRight, uint32_t count,
-                                         uint32_t check)
+// left then right after BM_SOUND_FRAME_SAMPLES), kept to 8 bits.
+BM_IWRAM_CODE static void addEffects(const int32_t *pSum, const int8_t *pFx, int8_t *pLeft, int8_t *pRight, uint32_t count)
 {
-  uint32_t a = check & 0xFFFF, b = check >> 16;
-  for (uint32_t i = 0; i < count; i++)
+  if (pFx == NULL)
   {
-    int32_t l, r;
-    if (pFx == NULL)
+    for (uint32_t i = 0; i < count; i++)
     {
-      l = clip(pLeft[i] + (pSum[0] >> 8));
-      r = clip(pRight[i] + (pSum[1] >> 8));
+      pLeft[i] = (int8_t)clip(pLeft[i] + (pSum[0] >> 8));
+      pRight[i] = (int8_t)clip(pRight[i] + (pSum[1] >> 8));
       pSum += 2;
     }
-    else
-    {
-      l = clip(pLeft[i] + pFx[i]);
-      r = clip(pRight[i] + pFx[BM_SOUND_FRAME_SAMPLES + i]);
-    }
-    pLeft[i] = (int8_t)l;
-    pRight[i] = (int8_t)r;
-    a += (uint8_t)l;
-    b += a;
-    a += (uint8_t)r;
-    b += a;
+    return;
   }
-  return (a & 0xFFFF) | (b << 16);
+  for (uint32_t i = 0; i < count; i++)
+  {
+    pLeft[i] = (int8_t)clip(pLeft[i] + pFx[i]);
+    pRight[i] = (int8_t)clip(pRight[i] + pFx[BM_SOUND_FRAME_SAMPLES + i]);
+  }
 }
 
 // The effects' part of a frame (they are not in the song's echo): mixed on their own, through
-// the room's acoustics with their own lines, or dry, and added to what the music put out;
-// returns the frame's checksum over what is heard.
-static uint32_t mixEffects(BmSound *s, int8_t *pLeft, int8_t *pRight, uint32_t count, uint32_t check)
+// the room's acoustics with their own lines, or dry, and added to what the music put out.
+static void mixEffects(BmSound *s, int8_t *pLeft, int8_t *pRight, uint32_t count)
 {
   clearSums(s_sum, count);
   for (int i = 0; i < BM_SOUND_VOICES; i++)
@@ -616,7 +749,7 @@ static uint32_t mixEffects(BmSound *s, int8_t *pLeft, int8_t *pRight, uint32_t c
   }
   // Through the room's acoustics (sound_room.c; the multiboot images have none), or dry.
   const int8_t *fx = s->room.on && s->pFxEcho != NULL ? bmSoundEffectsRoom(s, s_sum, count) : NULL;
-  return addEffects(s_sum, fx, pLeft, pRight, count, check);
+  addEffects(s_sum, fx, pLeft, pRight, count);
 }
 
 void bmSoundFrame(BmSound *s, int8_t *pLeft, int8_t *pRight, uint32_t count)
@@ -677,17 +810,15 @@ void bmSoundFrame(BmSound *s, int8_t *pLeft, int8_t *pRight, uint32_t count)
     s->muffle = 0;
   }
   if (s->echoPosition >= s->echoDelay) s->echoPosition = 0;
-  uint32_t before = s->outputCrc;
   if (s->echoDelay != 0 && s->pEchoLeft != NULL)
   {
-    if (s->echoDamping != 0 || s->muffle != 0) s->outputCrc = bmSoundFinishRoom(s, s_sum, pLeft, pRight, count, s->outputCrc);
-    else s->outputCrc = finishEcho(s, s_sum, pLeft, pRight, count, s->outputCrc);
+    if (s->echoDamping != 0 || s->muffle != 0) bmSoundFinishRoom(s, s_sum, pLeft, pRight, count);
+    else finishEcho(s, s_sum, pLeft, pRight, count);
   }
-  else s->outputCrc = finishPlain(s_sum, pLeft, pRight, count, s->outputCrc);
+  else finishPlain(s_sum, pLeft, pRight, count);
   // The effects: while one sounds, and in a room with acoustics as long as their echo can
   // still be heard after (its repeats until one is below 1/128: about ln(1/128) / ln(feedback
-  // / 256) of them, a delay each; at most 10 s). (The frame's checksum then again, over what is
-  // heard with them.)
+  // / 256) of them, a delay each; at most 10 s).
   bool echoing = s->room.on && s->pFxEcho != NULL;
   if (apart && effects && echoing)
   {
@@ -698,7 +829,8 @@ void bmSoundFrame(BmSound *s, int8_t *pLeft, int8_t *pRight, uint32_t count)
   }
   if (apart && (effects || (echoing && s->fxRinging != 0)))
   {
-    s->outputCrc = mixEffects(s, pLeft, pRight, count, before);
+    mixEffects(s, pLeft, pRight, count);
     if (!effects && s->fxRinging != 0) s->fxRinging--;
   }
+  s->outputCrc = checksum(pLeft, pRight, count, s->outputCrc);   // over what is heard
 }

@@ -202,7 +202,7 @@ void bmSoundFrame(BmSound *pSound, int8_t *pLeft, int8_t *pRight, uint32_t count
 // Inside the engine: the room's acoustics over summed samples (sound.c), and the effects through
 // them with their own lines and filters, their frame of output returned (sound_room.c: left,
 // then right after BM_SOUND_FRAME_SAMPLES; the multiboot images link a stub without it).
-uint32_t bmSoundFinishRoom(BmSound *pSound, const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count, uint32_t check);
+void bmSoundFinishRoom(BmSound *pSound, const int32_t *pSum, int8_t *pLeft, int8_t *pRight, uint32_t count);
 const int8_t *bmSoundEffectsRoom(BmSound *pSound, const int32_t *pSum, uint32_t count);
 
 /// True if the data is a song the engine can play (every offset inside the chunk).

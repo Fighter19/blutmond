@@ -125,7 +125,16 @@ void bmHalPaletteWriteBlock(uint16_t index, const uint16_t *pColours, uint16_t c
 {
   volatile uint16_t *p = GBA_PALETTE + index;
   if (index + count > BM_HAL_PALETTE_SIZE) count = index < BM_HAL_PALETTE_SIZE ? (uint16_t)(BM_HAL_PALETTE_SIZE - index) : 0;
-  for (uint16_t i = 0; i < count; i++) p[i] = pColours[i] & 0x7FFF;
+  uint32_t i = 0;
+  if (((index | (uintptr_t)pColours) & 1) == 0 && ((uintptr_t)pColours & 3) == 0)
+  {
+    // Two colours a write (palette memory takes 32-bit writes; a lit room writes some hundred
+    // a frame).
+    volatile uint32_t *pWords = (volatile uint32_t *)(void *)p;
+    const uint32_t *pFrom = (const uint32_t *)(const void *)pColours;
+    for (; i + 2 <= count; i += 2) *pWords++ = *pFrom++ & 0x7FFF7FFFu;
+  }
+  for (; i < count; i++) p[i] = pColours[i] & 0x7FFF;
 }
 
 uint16_t bmHalPaletteRead(uint16_t index)
