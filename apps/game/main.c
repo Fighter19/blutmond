@@ -263,7 +263,7 @@ static uint32_t s_randomKeys;  // --random-keys N: keys change at random, every 
 // Script code is verified in spare time while a frame has used fewer lines than this (of 228),
 // as much as fits into the rest, counted as code words: a line verifies more than this many.
 #define BM_SPARE_LINES 180
-#define BM_SPARE_WORDS_PER_LINE 12
+#define BM_SPARE_WORDS_PER_LINE 11
 
 static BmPack s_fontPack;
 static bool s_loadingShown;
@@ -554,7 +554,8 @@ static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autopl
     // Spare time in this frame: verify a little more of the scripts not used yet (they are
     // opened without verifying, vm.h), a function at a time while a fifth of the frame is left.
     // The budget per line is an estimate: with the verifier as Thumb code in IWRAM, 12 words a
-    // line kept the autoplay runs' missed frames where they were; 16 did not.
+    // line kept the autoplay runs' missed frames where they were; 16 did not. Since the OAM is
+    // copied quicker (oam_fast.c) frames leave more lines over, and 12 overshot once: 11.
     // (Only while this frame's time is not over: a frame that ran late has no time to spare,
     // and its line number would say otherwise.)
     {

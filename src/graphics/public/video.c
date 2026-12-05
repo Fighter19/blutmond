@@ -15,7 +15,7 @@
 // Shadow copies: most video registers are write-only on the GBA, and OAM should only be
 // written during VBlank.
 static uint16_t s_dispcnt;
-static uint16_t s_oam[BM_SPRITE_COUNT * 4] BM_EWRAM_BSS;
+static uint16_t s_oam[BM_SPRITE_COUNT * 4] BM_EWRAM_BSS __attribute__((aligned(4)));
 static bool s_oamDirty;
 
 static void writeDispcnt(void)

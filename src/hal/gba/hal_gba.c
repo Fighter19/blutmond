@@ -333,7 +333,8 @@ void bmHalVramWrite(uint32_t offset, const void *pData, uint32_t size)
   }
 }
 
-void bmHalOamWrite(uint32_t first, const uint16_t *pData, uint32_t count)
+// The multiboot images' copy; the cartridge images have a quicker one (oam_fast.c).
+__attribute__((weak)) void bmHalOamWrite(uint32_t first, const uint16_t *pData, uint32_t count)
 {
   if (first >= BM_PPU_OAM_SIZE || count > BM_PPU_OAM_SIZE - first)
   {
