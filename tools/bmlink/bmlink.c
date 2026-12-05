@@ -39,6 +39,9 @@
 //                         `count` answers, or `polls` questions (a question every 100 ms; mGBA:
 //                         every 6 frames)
 //   run <frames>          mGBA: let the game run
+//   sample <frames> <file>   mGBA: let the game run, an instruction at a time, and write the
+//                         cycles spent at each instruction address ("address cycles" lines; the
+//                         halted CPU's at address 0), to sum up per function with the ELF's symbols
 //   check <elf>:<sym>[+off][=|<=]<value>   mGBA: read the program's memory
 //   poke <elf>:<sym>[+off]=<value>   mGBA: write a byte of the program's memory
 //   screenshot <file.ppm> mGBA
@@ -736,6 +739,11 @@ int main(int argc, char **argv)
     else if (strcmp(cmd, "run") == 0 && a1 != NULL && mgba != NULL)
     {
       bmMgbaLinkRunFrames(mgba, (uint32_t)atoi(argv[++i]));
+    }
+    else if (strcmp(cmd, "sample") == 0 && a1 != NULL && mgba != NULL && i + 2 < argc)
+    {
+      uint32_t frames = (uint32_t)atoi(argv[++i]);
+      if (!bmMgbaLinkSample(mgba, frames, argv[++i])) failed = 1;
     }
     else if (strcmp(cmd, "check") == 0 && a1 != NULL && mgba != NULL)
     {

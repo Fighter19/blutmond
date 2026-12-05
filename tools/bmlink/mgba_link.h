@@ -22,6 +22,7 @@ void bmMgbaLinkClose(BmMgbaLink *pLink);
 void bmMgbaLinkSetCyclesPerWord(BmMgbaLink *pLink, uint32_t cycles);
 void bmMgbaLinkSetErrors(BmMgbaLink *pLink, uint32_t flipPerMillion, uint32_t missPerMillion, uint32_t seed);
 void bmMgbaLinkRunFrames(BmMgbaLink *pLink, uint32_t frames);
+bool bmMgbaLinkSample(BmMgbaLink *pLink, uint32_t frames, const char *pPath);
 
 /// "<elf>:<symbol>[+offset]=<value>" or "<=" or no value (print). False on a mismatch.
 bool bmMgbaLinkCheck(BmMgbaLink *pLink, const char *pSpec);

@@ -17,6 +17,8 @@
 
 #include <stdarg.h>
 #include <time.h>
+#include <string.h>
+#include <stdio.h>
 
 struct BmMgbaLink
 {
@@ -113,6 +115,36 @@ void bmMgbaLinkSetErrors(BmMgbaLink *l, uint32_t flip, uint32_t miss, uint32_t s
 void bmMgbaLinkRunFrames(BmMgbaLink *l, uint32_t frames)
 {
   for (uint32_t i = 0; i < frames; i++) l->core->runFrame(l->core);
+}
+
+// Cycles per instruction address over `frames` frames (a profile), written as "address cycles"
+// lines: ROM, IWRAM and EWRAM addresses; everything else (the BIOS, a halted CPU) as address 0.
+bool bmMgbaLinkSample(BmMgbaLink *l, uint32_t frames, const char *pPath)
+{
+  enum { ROM = 1u << 20, IW = 1u << 15, EW = 1u << 18 };
+  static uint64_t rom[ROM / 2], iw[IW / 2], ew[EW / 2], other;
+  memset(rom, 0, sizeof(rom)); memset(iw, 0, sizeof(iw)); memset(ew, 0, sizeof(ew)); other = 0;
+  uint32_t end = l->core->frameCounter(l->core) + frames;
+  uint64_t before = mTimingGlobalTime(&l->gba->timing);
+  while ((int32_t)(l->core->frameCounter(l->core) - end) < 0)
+  {
+    uint32_t pc = (uint32_t)l->gba->cpu->gprs[ARM_PC] - (l->gba->cpu->cpsr.t ? 4u : 8u);
+    l->core->step(l->core);
+    uint64_t now = mTimingGlobalTime(&l->gba->timing), d = now - before;
+    before = now;
+    if (pc >= 0x08000000u && pc < 0x08000000u + ROM) rom[(pc - 0x08000000u) / 2] += d;
+    else if (pc >= 0x03000000u && pc < 0x03000000u + IW) iw[(pc - 0x03000000u) / 2] += d;
+    else if (pc >= 0x02000000u && pc < 0x02000000u + EW) ew[(pc - 0x02000000u) / 2] += d;
+    else other += d;
+  }
+  FILE *f = fopen(pPath, "w");
+  if (f == NULL) return false;
+  for (uint32_t i = 0; i < ROM / 2; i++) if (rom[i]) fprintf(f, "%08X %llu\n", 0x08000000u + i * 2, (unsigned long long)rom[i]);
+  for (uint32_t i = 0; i < IW / 2; i++) if (iw[i]) fprintf(f, "%08X %llu\n", 0x03000000u + i * 2, (unsigned long long)iw[i]);
+  for (uint32_t i = 0; i < EW / 2; i++) if (ew[i]) fprintf(f, "%08X %llu\n", 0x02000000u + i * 2, (unsigned long long)ew[i]);
+  fprintf(f, "00000000 %llu\n", (unsigned long long)other);
+  fclose(f);
+  return true;
 }
 
 static void clockEvent(struct mTiming *timing, void *pContext, uint32_t cyclesLate);
