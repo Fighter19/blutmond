@@ -84,3 +84,7 @@
 #define GBA_IRQ_SERIAL    (1u << 7)
 #define GBA_IRQ_HBLANK    (1u << 1)
 #define GBA_DISPSTAT_HBLANK_IRQ (1u << 4)
+
+// Not a register: hal_gba.c's line-table copy (a table into the slot's buffer not shown, its
+// start returned), which the cartridge images replace with a quicker one (fast_copy.c).
+uint16_t *bmHalGbaLineCopy(uint32_t slot, const uint16_t *pShown, const uint16_t *pValues);

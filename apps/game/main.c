@@ -555,7 +555,7 @@ static int run(const uint8_t *pData, uint32_t size, uint32_t frames, bool autopl
     // opened without verifying, vm.h), a function at a time while a fifth of the frame is left.
     // The budget per line is an estimate: with the verifier as Thumb code in IWRAM, 12 words a
     // line kept the autoplay runs' missed frames where they were; 16 did not. Since the OAM is
-    // copied quicker (oam_fast.c) frames leave more lines over, and 12 overshot once: 11.
+    // copied quicker (fast_copy.c) frames leave more lines over, and 12 overshot once: 11.
     // (Only while this frame's time is not over: a frame that ran late has no time to spare,
     // and its line number would say otherwise.)
     {

@@ -35,9 +35,24 @@ struct
 } bm_hal_lines;   // IWRAM (.bss)
 // The DMA slots' buffers in EWRAM. The third slot's too, unless the program has its own
 // (apps/game/main.c: in IWRAM for a multiboot image, whose EWRAM is short); its own section,
-// so that this one is dropped then.
-static uint16_t s_lineValuesDma[2][2][GBA_SCREEN_HEIGHT + 1] BM_EWRAM_BSS;
+// so that this one is dropped then (as both are with the copy below, in a cartridge image).
+__attribute__((section(".sbss.bm_hal_line_values_dma"))) static uint16_t s_lineValuesDma[2][2][GBA_SCREEN_HEIGHT + 1];
 __attribute__((weak, section(".sbss.bm_hal_line_values_irq"))) uint16_t bm_hal_line_values_irq[2][GBA_SCREEN_HEIGHT + 1];
+
+// A table copied into the slot's buffer not shown (`pShown`: the one shown), with the extra
+// entry; its start. The multiboot images' copy, a value at a time; the cartridge images have a
+// quicker one with buffers of their own (fast_copy.c), and these buffers are dropped then.
+__attribute__((weak)) uint16_t *bmHalGbaLineCopy(uint32_t slot, const uint16_t *pShown, const uint16_t *pValues)
+{
+  uint16_t(*pBuffers)[GBA_SCREEN_HEIGHT + 1] = slot == 2 ? bm_hal_line_values_irq : s_lineValuesDma[slot];
+  uint16_t *pTo = pShown == pBuffers[0] ? pBuffers[1] : pBuffers[0];
+  for (uint32_t y = 0; y < GBA_SCREEN_HEIGHT; y++)
+  {
+    pTo[y] = pValues[y];
+  }
+  pTo[GBA_SCREEN_HEIGHT] = pValues[GBA_SCREEN_HEIGHT - 1];
+  return pTo;
+}
 
 #if BM_LIGHT_EXPERIMENTAL
 // The palette stream (bmHalPaletteStream), taken at the vertical blank by irq.S as the line
@@ -333,7 +348,7 @@ void bmHalVramWrite(uint32_t offset, const void *pData, uint32_t size)
   }
 }
 
-// The multiboot images' copy; the cartridge images have a quicker one (oam_fast.c).
+// The multiboot images' copy; the cartridge images have a quicker one (fast_copy.c).
 __attribute__((weak)) void bmHalOamWrite(uint32_t first, const uint16_t *pData, uint32_t count)
 {
   if (first >= BM_PPU_OAM_SIZE || count > BM_PPU_OAM_SIZE - first)
@@ -388,13 +403,7 @@ void bmHalLineTableSet(uint32_t slot, uint16_t reg, const uint16_t *pValues)
   GBA_REG_IME = 0;
   *pNext = bm_hal_lines.shown[slot];
   GBA_REG_IME = ime;
-  uint16_t(*pBuffers)[GBA_SCREEN_HEIGHT + 1] = slot == 2 ? bm_hal_line_values_irq : s_lineValuesDma[slot];
-  uint16_t *pTo = bm_hal_lines.shown[slot].pValues == pBuffers[0] ? pBuffers[1] : pBuffers[0];
-  for (uint32_t y = 0; y < GBA_SCREEN_HEIGHT; y++)
-  {
-    pTo[y] = pValues[y];
-  }
-  pTo[GBA_SCREEN_HEIGHT] = pValues[GBA_SCREEN_HEIGHT - 1];
+  uint16_t *pTo = bmHalGbaLineCopy(slot, bm_hal_lines.shown[slot].pValues, pValues);
   ime = GBA_REG_IME;
   GBA_REG_IME = 0;
   pNext->pReg = &GBA_REG16(reg);

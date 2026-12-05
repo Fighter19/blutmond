@@ -314,9 +314,9 @@ function(bm_add_gba_image name)
       target_sources(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src/hal/gba/light_off.c ${PROJECT_SOURCE_DIR}/src/hal/gba/character_off.c
         ${PROJECT_SOURCE_DIR}/src/hal/gba/story_off.c ${PROJECT_SOURCE_DIR}/src/hal/gba/skate_off.c ${PROJECT_SOURCE_DIR}/src/hal/gba/echo_mb.c)
     else()
-      # The sprites copied to OAM as words from IWRAM (oam_fast.c). Not in the multiboot images,
-      # whose size decides what a pack sent to them can hold.
-      target_sources(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src/hal/gba/oam_fast.c)
+      # The sprites and the line tables copied as words from IWRAM (fast_copy.c). Not in the
+      # multiboot images, whose size decides what a pack sent to them can hold.
+      target_sources(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src/hal/gba/fast_copy.c)
     endif()
     target_link_options(${target} PRIVATE
       -T ${PROJECT_SOURCE_DIR}/src/hal/gba/gba_${kind}.ld
