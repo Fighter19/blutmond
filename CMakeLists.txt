@@ -320,9 +320,10 @@ function(bm_add_gba_image name)
     endif()
     target_link_options(${target} PRIVATE
       -T ${PROJECT_SOURCE_DIR}/src/hal/gba/gba_${kind}.ld
+      -L${PROJECT_SOURCE_DIR}/src/hal/gba   # (gba_cart.ld includes iwram_hot.ld)
       -Wl,-Map=$<TARGET_FILE_DIR:${target}>/${target}.map)
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
-      ${PROJECT_SOURCE_DIR}/src/hal/gba/gba_${kind}.ld)
+      ${PROJECT_SOURCE_DIR}/src/hal/gba/gba_${kind}.ld ${PROJECT_SOURCE_DIR}/src/hal/gba/iwram_hot.ld)
     add_custom_command(TARGET ${target} POST_BUILD
       COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> $<TARGET_FILE_DIR:${target}>/${target}.gba
       COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/gbafix.py $<TARGET_FILE_DIR:${target}>/${target}.gba --pad
@@ -490,10 +491,13 @@ if(BM_PLATFORM STREQUAL "gba")
     foreach(target ${BM_GBA_TARGETS})
       add_dependencies(${target} test_level_pack)
       target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/apps/game)
-      if(variant STREQUAL "game_autoplay_native" OR (variant STREQUAL "game" AND NOT target MATCHES "_mb$"))
-        # These run native code (mondskript.md §12): 12.25 KB of IWRAM for it (the test
-        # level's module is 11.6 KB).
+      if(variant STREQUAL "game_autoplay_native")
+        # It runs native code (mondskript.md §12): 12.25 KB of IWRAM for it (the test level's
+        # module is 11.6 KB). The cartridge game has none: its pack's scripts are far larger
+        # than any slot (compiled, about 190 KB), so its IWRAM runs the engine's hottest code
+        # (iwram_hot.ld) instead.
         target_compile_definitions(${target} PRIVATE BM_NATIVE_SLOT_BYTES=12544)
+        target_link_options(${target} BEFORE PRIVATE -L${PROJECT_SOURCE_DIR}/src/hal/gba/no_hot)
       endif()
       if(variant STREQUAL "game_autoplay_native")
         target_compile_definitions(${target} PRIVATE "BM_PACK_PATH=\"${BM_TEST_LEVEL_NATIVE_PACK}\"")
@@ -1012,6 +1016,11 @@ if(BM_PLATFORM STREQUAL "host")
       set(out ${CMAKE_CURRENT_BINARY_DIR}/test-output)
       file(MAKE_DIRECTORY ${out})
       set(compare ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/compare_images.py)
+
+      # The functions iwram_hot.ld names must be in the cartridge game's IWRAM (a renamed one
+      # would silently run from ROM again).
+      add_test(NAME iwram_hot_code COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/check_iwram_hot.py
+        ${PROJECT_SOURCE_DIR}/src/hal/gba/iwram_hot.ld ${BM_GBA_BUILD_DIR}/game.elf)
 
       foreach(image backdrop backdrop_mb)
         add_test(NAME mgba_${image}

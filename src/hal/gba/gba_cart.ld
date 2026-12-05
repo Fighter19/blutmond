@@ -23,6 +23,19 @@ SECTIONS
   /* The pack slot of an exported game (src/pack/rom_slot.h), right after the header. */
   .bm_rom_slot : { KEEP(*(.bm_rom_slot)) } > rom
 
+  /* Code and data that run from IWRAM, copied there by crt0. Before .text: a section goes to
+     the first rule that names it, and the hottest functions (iwram_hot.ld) are to come here. */
+  .iwram : ALIGN(4)
+  {
+    __iwram_start = .;
+    INCLUDE iwram_hot.ld
+    *(.iwram .iwram.*)
+    *(.data .data.* .gnu.linkonce.d.*)
+    . = ALIGN(4);
+    __iwram_end = .;
+  } > iwram AT> rom
+  __iwram_lma = LOADADDR(.iwram);
+
   .text :
   {
     *(.text .text.* .gnu.linkonce.t.*)
@@ -40,16 +53,6 @@ SECTIONS
   .init_array : { KEEP(*(.init_array*)) } > rom
   .fini_array : { KEEP(*(.fini_array*)) } > rom
 
-  /* Code and data that run from IWRAM, copied there by crt0. */
-  .iwram : ALIGN(4)
-  {
-    __iwram_start = .;
-    *(.iwram .iwram.*)
-    *(.data .data.* .gnu.linkonce.d.*)
-    . = ALIGN(4);
-    __iwram_end = .;
-  } > iwram AT> rom
-  __iwram_lma = LOADADDR(.iwram);
 
   .bss (NOLOAD) : ALIGN(4)
   {

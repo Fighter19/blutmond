@@ -126,10 +126,17 @@ bool bmMgbaLinkSample(BmMgbaLink *l, uint32_t frames, const char *pPath)
   memset(rom, 0, sizeof(rom)); memset(iw, 0, sizeof(iw)); memset(ew, 0, sizeof(ew)); other = 0;
   uint32_t end = l->core->frameCounter(l->core) + frames;
   uint64_t before = mTimingGlobalTime(&l->gba->timing);
+  uint32_t lowSp = 0xFFFFFFFFu, lowIrqSp = 0xFFFFFFFFu;
   while ((int32_t)(l->core->frameCounter(l->core) - end) < 0)
   {
     uint32_t pc = (uint32_t)l->gba->cpu->gprs[ARM_PC] - (l->gba->cpu->cpsr.t ? 4u : 8u);
     l->core->step(l->core);
+    uint32_t sp = (uint32_t)l->gba->cpu->gprs[ARM_SP];   // (the stack headroom left in IWRAM)
+    uint32_t *pLow = l->gba->cpu->cpsr.priv == MODE_IRQ ? &lowIrqSp : &lowSp;
+    if (sp < *pLow)
+    {
+      *pLow = sp;
+    }
     uint64_t now = mTimingGlobalTime(&l->gba->timing), d = now - before;
     before = now;
     if (pc >= 0x08000000u && pc < 0x08000000u + ROM) rom[(pc - 0x08000000u) / 2] += d;
@@ -143,6 +150,7 @@ bool bmMgbaLinkSample(BmMgbaLink *l, uint32_t frames, const char *pPath)
   for (uint32_t i = 0; i < IW / 2; i++) if (iw[i]) fprintf(f, "%08X %llu\n", 0x03000000u + i * 2, (unsigned long long)iw[i]);
   for (uint32_t i = 0; i < EW / 2; i++) if (ew[i]) fprintf(f, "%08X %llu\n", 0x02000000u + i * 2, (unsigned long long)ew[i]);
   fprintf(f, "00000000 %llu\n", (unsigned long long)other);
+  fprintf(stderr, "lowest sp %08X, in interrupts %08X\n", (unsigned)lowSp, (unsigned)lowIrqSp);
   fclose(f);
   return true;
 }
